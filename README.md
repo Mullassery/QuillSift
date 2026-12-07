@@ -236,9 +236,28 @@ fixed; document content is fenced and cannot change it.
 | Legacy crawling | Breadth-first fallback with depth/page/concurrency caps, `robots.txt`, delay and deduplication; new crawl work belongs in MudFish |
 | Graph execution | Typed DAG, bounded concurrency, deadlines, cancellation, retries, failure isolation |
 | LLM extraction | OpenAI-compatible `/chat/completions` and Ollama `/api/chat`; no provider lock-in |
+| Provenance | Source URL, fetch time, status, content SHA-256, extractor version; model and schema hash for LLM output |
 | Schema validation | JSON Schema validation with a bounded repair budget and explicit errors |
 | Interfaces | `quillsift` CLI and `quillsift` Python package (PyO3, GIL released) |
 | Foundations | Rust workspace, `#![forbid(unsafe_code)]` core crates, Apache-2.0 |
+
+## Provenance
+
+Fetched content says where it came from, so a warehouse row, a CRM field or a
+model input can be traced back to its page.
+
+- `fetch(..., format="json")`, the CLI `fetch --format json` and every crawled
+  page carry a `provenance` object: `source_url` (after redirects),
+  `fetched_at_ms`, `http_status`, `content_sha256` of the fetched body, and
+  `extractor` (`quillsift/<version>`).
+- `extract(..., provenance=True)` (CLI: `extract --provenance`) returns
+  `{"data": ..., "provenance": ...}`; its provenance adds `llm` with the
+  `provider`, `model` and `schema_sha256` (compact JSON, sorted keys).
+- `parse_html` output has no provenance: QuillSift did not fetch that HTML.
+
+Provenance records facts about the fetch. It does not check the site's terms
+or licence, and QuillSift's `fetch` does not read `robots.txt` (the legacy
+crawler and MudFish do).
 
 ## Place in the Mullassery MarTech stack
 

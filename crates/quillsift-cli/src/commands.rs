@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::HeaderValue;
 use serde_json::Value;
 
-use quillsift_core::{CrawlPolicy, Extractor, FetchPolicy, ScrapeError};
+use quillsift_core::{sha256_hex, CrawlPolicy, Extractor, FetchPolicy, LlmProvenance, ScrapeError};
 use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
@@ -36,7 +36,8 @@ pub async fn fetch(args: FetchArgs) -> CliResult {
     let document = Fetcher::new(policy(args.allow_private))?
         .fetch(&args.url)
         .await?;
-    let extracted = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    let mut extracted = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    extracted.provenance = Some(document.provenance());
     match args.format {
         Format::Markdown => println!("{}", extracted.markdown.trim_end()),
         Format::Text => println!("{}", extracted.text.trim_end()),
@@ -124,6 +125,15 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
         base_url: args.base_url,
         model: args.model,
     };
+    let llm = LlmProvenance {
+        provider: match args.provider {
+            Provider::Openai => "openai",
+            Provider::Ollama => "ollama",
+        }
+        .to_owned(),
+        model: provider_config.model.clone(),
+        schema_sha256: sha256_hex(serde_json::to_string(&schema)?.as_bytes()),
+    };
     let model = build_provider(llm_http, &provider_config)?;
     let extraction_config = ExtractionConfig {
         max_attempts: args.max_attempts,
@@ -136,7 +146,14 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
     let document = page_http.fetch(&args.url).await?;
     let content = StructuralExtractor::new().extract(&document.html, &document.url)?;
     let value = extractor.extract(&content.text).await?;
-    println!("{}", serde_json::to_string_pretty(&value)?);
+    if args.provenance {
+        let mut provenance = document.provenance();
+        provenance.llm = Some(llm);
+        let wrapped = serde_json::json!({ "data": value, "provenance": provenance });
+        println!("{}", serde_json::to_string_pretty(&wrapped)?);
+    } else {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    }
     Ok(())
 }
 

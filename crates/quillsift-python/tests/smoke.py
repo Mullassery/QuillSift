@@ -4,6 +4,7 @@ Run after installing the wheel into a virtualenv:
     python tests/smoke.py
 """
 
+import hashlib
 import json
 import os
 import threading
@@ -91,6 +92,13 @@ def main():
         assert set(data) >= {"url", "text", "markdown", "links", "images", "metadata"}
         assert data["metadata"]["title"] == "Demo"
         assert data["links"] and data["links"][0].startswith(base), data["links"]
+        prov = data["provenance"]
+        assert prov["source_url"] == base + "/", prov
+        assert prov["http_status"] == 200, prov
+        assert prov["content_sha256"] == hashlib.sha256(HTML).hexdigest(), prov
+        assert prov["extractor"] == "quillsift/" + quillsift.__version__, prov
+        assert prov["fetched_at_ms"] > 0 and "llm" not in prov, prov
+        assert "provenance" not in quillsift.parse_html("<p>x</p>", format="json")
 
         try:
             quillsift.fetch(base)
@@ -137,6 +145,18 @@ def main():
             base_url=base, model="test-model", allow_private=True,
         )
         assert result == {"title": "Extracted"}, result
+
+        result = quillsift.extract(
+            base, SCHEMA, provider="ollama",
+            base_url=base, model="test-model", allow_private=True,
+            provenance=True,
+        )
+        assert result["data"] == {"title": "Extracted"}, result
+        llm = result["provenance"]["llm"]
+        assert llm["provider"] == "ollama" and llm["model"] == "test-model", llm
+        assert llm["schema_sha256"] == hashlib.sha256(
+            json.dumps(SCHEMA, separators=(",", ":"), sort_keys=True).encode()
+        ).hexdigest(), llm
 
         try:
             quillsift.extract(base, SCHEMA, provider="unknown", model="m")

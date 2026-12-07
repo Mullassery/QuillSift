@@ -125,6 +125,10 @@ pub struct ExtractArgs {
     /// Maximum document characters sent to the model.
     #[arg(long)]
     pub max_input_chars: Option<usize>,
+    /// Print `{"data": ..., "provenance": ...}` with the source URL, fetch
+    /// time, content hash, extractor version and model.
+    #[arg(long)]
+    pub provenance: bool,
 }
 
 #[cfg(test)]

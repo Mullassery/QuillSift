@@ -21,6 +21,7 @@ def extract(
     max_attempts: int = 3,
     temperature: float = 0.0,
     max_input_chars: int = 100000,
+    provenance: bool = False,
 ) -> Dict[str, Any]: ...
 
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.

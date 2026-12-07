@@ -33,6 +33,7 @@ impl Extractor for StructuralExtractor {
             links,
             images,
             metadata,
+            provenance: None,
         })
     }
 }

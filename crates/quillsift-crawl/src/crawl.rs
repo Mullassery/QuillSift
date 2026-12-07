@@ -343,8 +343,9 @@ impl Crawler {
         let mut links = Vec::new();
         let content = if is_html(document.content_type.as_deref()) {
             match self.extractor.extract(&document.html, &document.url) {
-                Ok(extracted) => {
+                Ok(mut extracted) => {
                     links.clone_from(&extracted.links);
+                    extracted.provenance = Some(document.provenance());
                     Some(extracted)
                 }
                 Err(error) => {

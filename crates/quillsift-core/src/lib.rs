@@ -19,4 +19,4 @@ pub use config::{default_user_agent, CrawlPolicy, FetchPolicy, RetryPolicy};
 pub use error::{ErrorKind, Result, ScrapeError};
 pub use net::{block_reason, classify, is_cloud_metadata, normalize, AddressClass};
 pub use traits::Extractor;
-pub use types::{Document, Extracted, Metadata};
+pub use types::{sha256_hex, Document, Extracted, LlmProvenance, Metadata, Provenance, EXTRACTOR};

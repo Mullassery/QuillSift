@@ -13,7 +13,10 @@ use pyo3::prelude::*;
 use serde_json::Value;
 use url::Url;
 
-use quillsift_core::{CrawlPolicy, ErrorKind, Extracted, Extractor, FetchPolicy, ScrapeError};
+use quillsift_core::{
+    sha256_hex, CrawlPolicy, ErrorKind, Extracted, Extractor, FetchPolicy, LlmProvenance,
+    ScrapeError,
+};
 use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
@@ -73,13 +76,16 @@ fn parse_schema(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<Value> {
 
 async fn run_fetch(url: Url, allow_private: bool) -> Result<Extracted, ScrapeError> {
     let document = Fetcher::new(policy(allow_private))?.fetch(&url).await?;
-    StructuralExtractor::new().extract(&document.html, &document.url)
+    let mut extracted = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    extracted.provenance = Some(document.provenance());
+    Ok(extracted)
 }
 
 /// Fetches a URL and returns deterministic content.
 ///
 /// `format` is `"markdown"`, `"text"` or `"json"`. The JSON form is a dict with
-/// `url`, `text`, `markdown`, `links`, `images` and `metadata` keys. Private
+/// `url`, `text`, `markdown`, `links`, `images`, `metadata` and `provenance`
+/// (source URL, fetch time, HTTP status, content SHA-256, extractor) keys. Private
 /// destinations are refused unless `allow_private=True`.
 ///
 /// # Errors
@@ -169,6 +175,7 @@ struct ExtractSpec {
     max_attempts: u32,
     temperature: f32,
     max_input_chars: usize,
+    provenance: bool,
 }
 
 async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
@@ -207,6 +214,11 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
         ProviderKind::Ollama => "http://localhost:11434".to_owned(),
     });
 
+    let llm = LlmProvenance {
+        provider: spec.provider.clone(),
+        model: spec.model.clone(),
+        schema_sha256: sha256_hex(spec.schema.to_string().as_bytes()),
+    };
     let page_http = Fetcher::new(policy(spec.allow_private))?;
     let llm_http = Fetcher::new(llm_policy)?;
     let model = build_provider(
@@ -230,7 +242,15 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
 
     let document = page_http.fetch(&spec.url).await?;
     let content = StructuralExtractor::new().extract(&document.html, &document.url)?;
-    extractor.extract(&content.text).await
+    let value = extractor.extract(&content.text).await?;
+    if !spec.provenance {
+        return Ok(value);
+    }
+    let mut provenance = document.provenance();
+    provenance.llm = Some(llm);
+    let provenance = serde_json::to_value(provenance)
+        .map_err(|err| ScrapeError::Config(format!("failed to encode provenance: {err}")))?;
+    Ok(serde_json::json!({ "data": value, "provenance": provenance }))
 }
 
 /// Fetches a URL and extracts schema-validated JSON with an LLM.
@@ -238,7 +258,10 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
 /// `schema` is a JSON Schema as a dict or a JSON string. `provider` is
 /// `"openai"` (API key from `api_key_env`) or `"ollama"`. Output is repaired
 /// for at most `max_attempts` total model calls. Private destinations,
-/// including a local Ollama endpoint, require `allow_private=True`.
+/// including a local Ollama endpoint, require `allow_private=True`. With
+/// `provenance=True` the result is `{"data": ..., "provenance": ...}`, adding
+/// the source URL, fetch time, content hash, extractor, provider, model and
+/// schema hash.
 ///
 /// # Errors
 /// Raises `ValueError` for invalid schemas/configuration, `PermissionError`
@@ -256,7 +279,8 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
     allow_private = false,
     max_attempts = 3,
     temperature = 0.0,
-    max_input_chars = 100_000
+    max_input_chars = 100_000,
+    provenance = false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn extract(
@@ -271,6 +295,7 @@ fn extract(
     max_attempts: u32,
     temperature: f32,
     max_input_chars: usize,
+    provenance: bool,
 ) -> PyResult<Py<PyAny>> {
     let spec = ExtractSpec {
         url: Url::parse(url).map_err(|err| to_pyerr(err.into()))?,
@@ -283,6 +308,7 @@ fn extract(
         max_attempts,
         temperature,
         max_input_chars,
+        provenance,
     };
     let value = py
         .detach(|| runtime().block_on(run_extract(spec)))

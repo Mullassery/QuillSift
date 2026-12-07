@@ -49,6 +49,12 @@ work should use [MudFish](https://pypi.org/project/mudfish/). `extract` supports
 (`OpenAI`-compatible `/chat/completions`) and `provider="ollama"` (`/api/chat`);
 output must parse as JSON and validate against the schema, with bounded repair.
 
+Provenance: `fetch(..., format="json")` and crawled pages include a
+`provenance` dict (`source_url`, `fetched_at_ms`, `http_status`,
+`content_sha256`, `extractor`). `extract(..., provenance=True)` returns
+`{"data": ..., "provenance": ...}` with the provider, model and schema hash
+added under `llm`.
+
 Security defaults: private/loopback destinations are refused unless
 `allow_private=True` (needed for a local Ollama endpoint), redirects and
 response sizes are bounded, and API keys are read from environment variables or
