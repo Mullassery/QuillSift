@@ -240,6 +240,22 @@ fixed; document content is fenced and cannot change it.
 | Interfaces | `quillsift` CLI and `quillsift` Python package (PyO3, GIL released) |
 | Foundations | Rust workspace, `#![forbid(unsafe_code)]` core crates, Apache-2.0 |
 
+## Place in the Mullassery MarTech stack
+
+QuillSift turns a page into clean, structured output: `text`, `markdown`, `links`,
+`images` and `metadata` (with the page `title`). In the stack it is the content-extraction step for enrichment and content
+audits; it does not collect events, audit tags or write to a CRM.
+
+- **Tag audits belong to PyTagManager.** QuillSift output deliberately drops
+  `<script>` content and has no tag or container ids, so it cannot tell you which tags
+  a page fires.
+- **Crawling belongs to MudFish.** Discover and render URLs with MudFish, then extract
+  each page with QuillSift.
+- **Getting results into the CRM:** write the extracted fields to a warehouse table
+  and activate them with PyReverseETL. PyReverseETL's Squid destination only forwards
+  `name` and `domain` for companies, so anything richer (page text, metadata beyond the title) needs a
+  Squid custom object or a `webhook` destination until that allowlist grows.
+
 ## How it works
 
 ```mermaid
