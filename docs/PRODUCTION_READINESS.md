@@ -1,6 +1,6 @@
 # Production Readiness Assessment: QuillSift
 
-**Repository:** /Users/georgimullassery/Desktop/Projects/QuillSift
+**Repository:** https://github.com/Mullassery/QuillSift
 **Assessment Date:** 2026-10-27T06:21:20Z
 **Assessment Type:** Read-only audit (no source code modifications)
 

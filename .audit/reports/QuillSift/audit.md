@@ -1,7 +1,7 @@
 # Audit Report: QuillSift
 
 **Audit Date:** 2026-10-26  
-**Repository Path:** `/Users/georgimullassery/Desktop/Projects/QuillSift`  
+**Repository Path:** `https://github.com/Mullassery/QuillSift`  
 **Audit Type:** Read-only systems design audit  
 **Version:** 0.3.0 (workspace and Python package)  
 **Branch:** `main`  
