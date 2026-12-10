@@ -271,9 +271,9 @@ audits; it does not collect events, audit tags or write to a CRM.
 - **Crawling belongs to MudFish.** Discover and render URLs with MudFish, then extract
   each page with QuillSift.
 - **Getting results into the CRM:** write the extracted fields to a warehouse table
-  and activate them with PyReverseETL. PyReverseETL's Squid destination only forwards
+  and activate them with PyReverseETL. PyReverseETL's Squid-CRM destination only forwards
   `name` and `domain` for companies, so anything richer (page text, metadata beyond the title) needs a
-  Squid custom object or a `webhook` destination until that allowlist grows.
+  Squid-CRM custom object or a `webhook` destination until that allowlist grows.
 
 ## How it works
 
