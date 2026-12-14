@@ -86,6 +86,41 @@ same `cache_key`; the newest row for a key is the one reused.
 `observations` is the history of what QuillSift said about each page over
 time; comparing extraction results builds on it.
 
+### `purged_pages` — pages erased from the store
+
+| column | type | meaning |
+|---|---|---|
+| `page_url` | TEXT PRIMARY KEY | the purged page, in the same form as `observations.page_url` |
+| `purged_at_ms` | INTEGER | when it was first purged |
+
+Writers must open the database with `PRAGMA secure_delete = ON`.
+
+## Purging a page
+
+An erasure request for a page (`purge_extractions`, CLI `purge-extractions`)
+runs in one transaction:
+
+1. Collect the `cache_key`s of every extraction observed for the page.
+2. Delete the page's observations.
+3. For each of those keys, delete every extraction row that no remaining
+   observation references. This covers rows that a refresh replaced and rows
+   that were never observed. A row still observed for another page (that page
+   has identical text) is kept and counted as shared.
+4. Insert the page into `purged_pages`. Purging a page the store has never
+   seen only records this row.
+
+Afterwards the writer runs `PRAGMA wal_checkpoint(TRUNCATE)`. With
+`secure_delete`, the deleted rows are then overwritten in the database file
+and the write-ahead log is emptied. When another connection is reading, the
+checkpoint cannot finish (reported as `wal_checkpointed: false`); the next
+purge or checkpoint completes it.
+
+A purged page is a tombstone. Writers must not store, observe or reuse
+results for a URL in `purged_pages`: the page is still extracted on request,
+but nothing about it is kept. The URL itself stays, so that the erasure
+holds. Page URLs are compared in their parsed and serialized form
+(`https://E.com` becomes `https://e.com/`).
+
 ## Provenance
 
 With `provenance=True`, results that went through a store carry three more
@@ -117,8 +152,18 @@ from the store. Other snapshots are reported as skipped, with the reason:
 | `unavailable` | other statuses, `fetch_error`, `host_unavailable` |
 | `blocked` | `robots_disallowed` |
 | `not_html` | `ok`, but not an HTML content type |
-| `purged` | `ok`, but its body was purged from the snapshot store |
+| `purged` | the page is purged in the snapshot store (`pages.purged_at_ms` set), whatever the outcome; checked first, because a purged page's body may still be stored when an unpurged page has identical content |
 | `not_observed` | an outcome this version does not know |
 
 Results for skipped pages from earlier runs are no longer current; they stay
-in the store as history.
+in the store as history, except for purged pages.
+
+### Erasure carries over
+
+Before extracting, `extract_changed` purges from the extraction store every
+page of the snapshot store whose `pages.purged_at_ms` is set, in any run. It
+purges the page's `url` and every distinct `final_url` of its snapshots,
+because the extraction store records pages under their URL after redirects.
+URLs already in `purged_pages` are not purged again. The result's `purged`
+list holds one purge report per URL purged by that call. This always happens;
+an erasure made in MudFish needs no extra step in QuillSift.

@@ -21,6 +21,7 @@ use quillsift_store::{
 
 use crate::cli::{
     CrawlArgs, ExtractArgs, ExtractChangedArgs, FetchArgs, Format, LlmArgs, Provider,
+    PurgeExtractionsArgs,
 };
 
 /// CLI result type: any error type that is thread-safe and printable.
@@ -245,8 +246,24 @@ pub async fn extract_changed(args: ExtractChangedArgs) -> CliResult {
     }
     println!(
         "{}",
-        serde_json::json!({ "run": result.run, "summary": result.summary })
+        serde_json::json!({
+            "run": result.run,
+            "summary": result.summary,
+            "purged": result.purged,
+        })
     );
+    Ok(())
+}
+
+/// Runs `purge-extractions`: one JSON report per URL.
+///
+/// # Errors
+/// Returns extraction store errors.
+pub fn purge_extractions(args: &PurgeExtractionsArgs) -> CliResult {
+    let store = ExtractionStore::open(&args.cache)?;
+    for url in &args.urls {
+        println!("{}", serde_json::to_string(&store.purge_page(url)?)?);
+    }
     Ok(())
 }
 

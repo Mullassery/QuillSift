@@ -125,8 +125,11 @@ def check_extraction_cache(base):
         assert "extraction_id" not in plain["provenance"]["llm"]
 
 
-def write_snapshot_store(root, runs):
-    """A MudFish snapshot store written from SNAPSHOT_FORMAT.md, not MudFish."""
+def write_snapshot_store(root, runs, purged=()):
+    """A MudFish snapshot store written from SNAPSHOT_FORMAT.md, not MudFish.
+
+    Paths in `purged` are purged pages: marked in `pages`, their own body
+    not stored (a body shared with another page stays)."""
     import sqlite3
 
     os.makedirs(os.path.join(root, "blobs"), exist_ok=True)
@@ -138,6 +141,8 @@ def write_snapshot_store(root, runs):
         CREATE TABLE runs (run_id TEXT PRIMARY KEY, seed_url TEXT, started_at_ms INTEGER,
             finished_at_ms INTEGER, status TEXT, truncated_by TEXT, crawler TEXT,
             config_json TEXT);
+        CREATE TABLE pages (url TEXT PRIMARY KEY, first_seen_run TEXT NOT NULL,
+            first_seen_ms INTEGER NOT NULL, purged_at_ms INTEGER);
         CREATE TABLE snapshots (run_id TEXT, url TEXT, observed_at_ms INTEGER, outcome TEXT,
             depth INTEGER, discovered_from TEXT, final_url TEXT, status_code INTEGER,
             content_type TEXT, fetched_via TEXT, body_sha256 TEXT, rendered_sha256 TEXT,
@@ -154,7 +159,7 @@ def write_snapshot_store(root, runs):
             sha = None
             if body is not None:
                 sha = hashlib.sha256(body.encode()).hexdigest()
-                if not path.startswith("/purged"):
+                if path not in purged:
                     folder = os.path.join(root, "blobs", sha[:2])
                     os.makedirs(folder, exist_ok=True)
                     with open(os.path.join(folder, sha), "w") as f:
@@ -164,6 +169,11 @@ def write_snapshot_store(root, runs):
                 "status_code, content_type, body_sha256) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
                 (run_id, "https://site.test" + path, 5000 + index, outcome,
                  "https://site.test" + path, status, ctype, sha),
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO pages VALUES (?, ?, ?, ?)",
+                ("https://site.test" + path, run_id, 5000 + index,
+                 9000 if path in purged else None),
             )
     db.commit()
     db.close()
@@ -189,12 +199,18 @@ def check_extract_changed(base):
         ("/old", "fetched", 410, html, page("not here")),
         ("/down", "fetch_error", None, None, None),
         ("/purged", "fetched", 200, html, page("erased content")),
+        # Purged, but its body is identical to /a's, so the file remains.
+        ("/purged-copy", "fetched", 200, html, page("Alpha stays the same")),
         ("/later", "some_future_outcome", None, None, None),
     ]
     opts = dict(provider="ollama", base_url=base, model="test-model", allow_private=True)
     with tempfile.TemporaryDirectory() as tmp:
         snaps, cache = os.path.join(tmp, "snaps"), os.path.join(tmp, "ex")
-        write_snapshot_store(snaps, [("run-one-1111", run1), ("run-two-2222", run2)])
+        write_snapshot_store(
+            snaps,
+            [("run-one-1111", run1), ("run-two-2222", run2)],
+            purged={"/purged", "/purged-copy"},
+        )
         Handler.calls = 0
         Handler.gets = 0
 
@@ -214,6 +230,7 @@ def check_extract_changed(base):
             "/old": ("skipped", "gone"),
             "/down": ("skipped", "unavailable"),
             "/purged": ("skipped", "purged"),
+            "/purged-copy": ("skipped", "purged"),
             "/later": ("skipped", "not_observed"),
         }, status
         assert Handler.calls == 4, "only /b and /new reached the model"
@@ -228,8 +245,53 @@ def check_extract_changed(base):
         )["provenance"]["llm"]["extraction_id"]
         assert by_url["/b"]["data"] == {"title": "Extracted"}
 
+        assert sorted(r["page_url"] for r in first["purged"]) == [
+            "https://site.test/purged", "https://site.test/purged-copy",
+        ], "purges in the snapshot store are carried over"
+        assert second["purged"] == [], "already carried over"
+
         again = quillsift.extract_changed(snaps, SCHEMA, cache=cache, run="latest", **opts)
         assert again["summary"]["reused"] == 3 and Handler.calls == 4
+
+        # MudFish purges /b (an erasure request). The next run deletes what
+        # the extraction store holds about it and does not extract it.
+        sqlite3_db = __import__("sqlite3").connect(os.path.join(snaps, "snapshots.sqlite"))
+        sqlite3_db.execute(
+            "UPDATE pages SET purged_at_ms = 9999 WHERE url = 'https://site.test/b'"
+        )
+        sqlite3_db.commit()
+        sqlite3_db.close()
+        ex_db = os.path.join(cache, "extractions.sqlite")
+
+        def observations(url):
+            db = __import__("sqlite3").connect(ex_db)
+            try:
+                return db.execute(
+                    "SELECT COUNT(*) FROM observations WHERE page_url = ?", (url,)
+                ).fetchone()[0]
+            finally:
+                db.close()
+
+        assert observations("https://site.test/b") == 3
+        erased = quillsift.extract_changed(snaps, SCHEMA, cache=cache, **opts)
+        assert [
+            (r["page_url"], r["observations_deleted"]) for r in erased["purged"]
+        ] == [("https://site.test/b", 3)], erased["purged"]
+        assert erased["purged"][0]["extractions_deleted"] == 2, "both of /b's results"
+        assert observations("https://site.test/b") == 0
+        b = next(p for p in erased["pages"] if p["url"].endswith("/b"))
+        assert (b["status"], b.get("reason")) == ("skipped", "purged")
+        assert Handler.calls == 4
+
+        # Direct erasure; later extractions of that URL keep nothing.
+        report = quillsift.purge_extractions(cache, "https://site.test/a")
+        assert report["page_url"] == "https://site.test/a"
+        assert report["observations_deleted"] == 4 and report["extractions_deleted"] == 1
+        after = quillsift.extract_changed(snaps, SCHEMA, cache=cache, **opts)
+        a = next(p for p in after["pages"] if p["url"].endswith("/a"))
+        assert a["status"] == "extracted" and Handler.calls == 5
+        assert "extraction_id" not in a["provenance"]["llm"]
+        assert observations("https://site.test/a") == 0
 
         for bad in [
             lambda: quillsift.extract_changed(tmp, SCHEMA, cache=cache, **opts),

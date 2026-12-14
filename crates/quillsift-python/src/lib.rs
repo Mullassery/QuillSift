@@ -581,6 +581,10 @@ async fn run_extract_changed(spec: ChangedSpec) -> Result<Value, ScrapeError> {
 /// `purged` or `not_observed`). A skipped page's earlier results are no
 /// longer current.
 ///
+/// Erasure carries over: every page purged from the snapshot store (in any
+/// run) is first purged from the extraction store, as by
+/// `purge_extractions`. `purged` lists what this call deleted.
+///
 /// # Errors
 /// Raises `ValueError` for invalid schemas or configuration, a directory
 /// that is not a snapshot store, or an unknown run; per-page failures are
@@ -648,6 +652,29 @@ fn extract_changed(
     json_to_py(py, &value)
 }
 
+/// Deletes everything an extraction store holds about `url` (an erasure
+/// request): its observations, and every result extracted from its text
+/// unless another page with identical text still uses it. The URL is kept
+/// as a tombstone: later `extract`/`extract_html`/`extract_changed` calls
+/// with this `cache` still extract the page but store and reuse nothing
+/// for it. Deleted rows are overwritten on disk.
+///
+/// Returns `{"page_url", "observations_deleted", "extractions_deleted",
+/// "extractions_shared", "wal_checkpointed"}`. `wal_checkpointed` is false
+/// when another process had the store open; the next purge completes it.
+///
+/// # Errors
+/// Raises `ValueError` when the store cannot be opened.
+#[pyfunction]
+fn purge_extractions(py: Python<'_>, cache: PathBuf, url: &str) -> PyResult<Py<PyAny>> {
+    let report = py
+        .detach(|| ExtractionStore::open(&cache)?.purge_page(url))
+        .map_err(to_pyerr)?;
+    let value = serde_json::to_value(&report)
+        .map_err(|err| PyRuntimeError::new_err(format!("failed to encode result: {err}")))?;
+    json_to_py(py, &value)
+}
+
 /// Legacy bounded crawl; prefer `MudFish` for new crawling and JS rendering.
 ///
 /// Returns a dict with `seeds`, `pages`, `failures` and `truncated` keys. Pages
@@ -708,6 +735,7 @@ fn _quillsift(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract, m)?)?;
     m.add_function(wrap_pyfunction!(extract_html, m)?)?;
     m.add_function(wrap_pyfunction!(extract_changed, m)?)?;
+    m.add_function(wrap_pyfunction!(purge_extractions, m)?)?;
     m.add_function(wrap_pyfunction!(crawl, m)?)?;
     Ok(())
 }

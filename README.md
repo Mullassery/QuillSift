@@ -268,6 +268,11 @@ for page in run["pages"]:
   and stores the new result.
 - **History:** every result and every use is kept (nothing is overwritten),
   which is the basis for comparing extractions over time.
+- **Erasure:** `quillsift.purge_extractions("./extractions", url)` (CLI
+  `purge-extractions --cache DIR URL...`) deletes everything stored about a
+  page, overwriting it on disk, and keeps nothing for that URL afterwards.
+  A page purged in MudFish (`mudfish snapshot purge`) is purged from the
+  extraction store by the next `extract_changed`; `run["purged"]` lists them.
 - **Choosing the run:** `run=` takes a MudFish run id, a unique prefix of one,
   `"latest"` (default) or `"previous"`; `concurrency=` bounds simultaneous
   model calls.
@@ -306,6 +311,9 @@ OPENAI_API_KEY=... quillsift extract https://example.com --schema schema.json \
 # then a summary line. Only changed pages reach the model.
 OPENAI_API_KEY=... quillsift extract-changed --snapshots ./snaps \
   --cache ./extractions --schema schema.json --model gpt-4o-mini
+
+# Erasure request: delete everything stored about a page.
+quillsift purge-extractions --cache ./extractions https://example.com/person
 ```
 
 Extraction receives the deterministic visible text, not raw HTML. The output must

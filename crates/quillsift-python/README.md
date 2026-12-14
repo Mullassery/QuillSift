@@ -62,7 +62,9 @@ snapshot store, `extract_changed("./snaps", schema, cache="./extractions",
 model=...)` extracts every page of the latest crawl and calls the model only
 for pages whose input changed; each page comes back `extracted`, `reused`,
 `failed` or `skipped` (with a reason such as `gone`). `refresh=True` asks the
-model anyway.
+model anyway. `purge_extractions(cache, url)` erases a page from the store
+(nothing is kept for it afterwards), and pages purged in MudFish are erased
+by the next `extract_changed`.
 
 Provenance: `fetch(..., format="json")` and crawled pages include a
 `provenance` dict (`source_url`, `fetched_at_ms`, `http_status`,

@@ -77,6 +77,11 @@ def extract_changed(
     concurrency: int = 4,
 ) -> Dict[str, Any]: ...
 
+def purge_extractions(
+    cache: Union[str, "os.PathLike[str]"],
+    url: str,
+) -> Dict[str, Any]: ...
+
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.
 def crawl(
     url: str,

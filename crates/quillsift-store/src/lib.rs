@@ -26,7 +26,7 @@ use quillsift_core::{sha256_hex, LlmProvenance, Result, ScrapeError, EXTRACTOR};
 use quillsift_extract::LlmExtractor;
 use quillsift_llm::{ChatModel, ChatRequest};
 
-pub use mudfish::{Blobs, SkipReason, SnapshotPage, SnapshotReader, SnapshotRun};
+pub use mudfish::{Blobs, PurgedPage, SkipReason, SnapshotPage, SnapshotReader, SnapshotRun};
 pub use run::{extract_run, PageResult, PageStatus, RunExtraction, RunOptions, RunSummary};
 
 /// The format version this crate reads and writes.
@@ -122,6 +122,30 @@ pub struct Observation {
     pub source_ref: Option<String>,
 }
 
+/// What [`ExtractionStore::purge_page`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeReport {
+    /// The page, as recorded in the store.
+    pub page_url: String,
+    /// Observations of the page deleted.
+    pub observations_deleted: u64,
+    /// Stored results deleted.
+    pub extractions_deleted: u64,
+    /// Stored results kept because another page with identical text still
+    /// uses them.
+    pub extractions_shared: u64,
+    /// The write-ahead log was emptied, so no copy of the deleted rows is
+    /// left in it. `false` when another connection was reading the store;
+    /// the next purge or checkpoint completes it.
+    pub wal_checkpointed: bool,
+}
+
+/// The form a page URL takes in the store: parsed and serialized when it
+/// parses, as given otherwise.
+fn page_key(url: &str) -> String {
+    Url::parse(url.trim()).map_or_else(|_| url.trim().to_owned(), |u| u.to_string())
+}
+
 /// An extraction store directory. Safe to share across threads.
 pub struct ExtractionStore {
     dir: PathBuf,
@@ -142,6 +166,10 @@ impl ExtractionStore {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| db_err(&e))?;
         conn.busy_timeout(std::time::Duration::from_secs(10))
+            .map_err(|e| db_err(&e))?;
+        // Deleted rows are overwritten, not just unlinked, so a purge
+        // leaves no readable copy in the database file.
+        conn.pragma_update(None, "secure_delete", "ON")
             .map_err(|e| db_err(&e))?;
         conn.execute_batch(SCHEMA).map_err(|e| db_err(&e))?;
         let version: Option<String> = conn
@@ -306,6 +334,87 @@ impl ExtractionStore {
         Ok(())
     }
 
+    /// Whether `page_url` was purged. Results for a purged page are never
+    /// stored or reused again.
+    ///
+    /// # Errors
+    /// Fails on a database error.
+    pub fn is_purged(&self, page_url: &str) -> Result<bool> {
+        self.conn()
+            .query_row(
+                "SELECT 1 FROM purged_pages WHERE page_url = ?1",
+                params![page_key(page_url)],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(|e| db_err(&e))
+    }
+
+    /// Deletes everything stored about `page_url` (an erasure request):
+    /// its observations, and every stored result made from its text unless
+    /// another page with identical text still uses that result. The URL is
+    /// kept as a tombstone, so later calls neither store nor reuse results
+    /// for it. Purging a page the store has never seen records the tombstone.
+    ///
+    /// # Errors
+    /// Fails on a database error; nothing is deleted then.
+    pub fn purge_page(&self, page_url: &str) -> Result<PurgeReport> {
+        let key = page_key(page_url);
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let report = (|| -> rusqlite::Result<PurgeReport> {
+            // Every result this page's text produced, including refreshed
+            // and never-observed rows with the same cache key.
+            let keys: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT DISTINCT e.cache_key FROM observations o \
+                     JOIN extractions e ON e.extraction_id = o.extraction_id \
+                     WHERE o.page_url = ?1",
+                )?;
+                let rows = stmt.query_map(params![key], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let observations_deleted =
+                tx.execute("DELETE FROM observations WHERE page_url = ?1", params![key])?;
+            let mut extractions_deleted = 0;
+            let mut extractions_shared = 0;
+            for cache_key in &keys {
+                extractions_deleted += tx.execute(
+                    "DELETE FROM extractions WHERE cache_key = ?1 AND extraction_id NOT IN \
+                     (SELECT extraction_id FROM observations)",
+                    params![cache_key],
+                )?;
+                extractions_shared += tx.query_row(
+                    "SELECT COUNT(*) FROM extractions WHERE cache_key = ?1",
+                    params![cache_key],
+                    |row| row.get::<_, i64>(0),
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO purged_pages (page_url, purged_at_ms) VALUES (?1, ?2)",
+                params![key, i64::try_from(now_ms()).unwrap_or(i64::MAX)],
+            )?;
+            Ok(PurgeReport {
+                page_url: key.clone(),
+                observations_deleted: observations_deleted as u64,
+                extractions_deleted: extractions_deleted as u64,
+                extractions_shared: u64::try_from(extractions_shared).unwrap_or(0),
+                wal_checkpointed: false,
+            })
+        })()
+        .map_err(|e| db_err(&e))?;
+        tx.commit().map_err(|e| db_err(&e))?;
+        // The log still holds the pages as they were before the purge.
+        let busy: i64 = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(|e| db_err(&e))?;
+        Ok(PurgeReport {
+            wal_checkpointed: busy == 0,
+            ..report
+        })
+    }
+
     /// Every observation of `page_url`, oldest first.
     ///
     /// # Errors
@@ -364,6 +473,11 @@ CREATE TABLE IF NOT EXISTS observations (
     source_ref TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_observations_page ON observations(page_url, observed_at_ms);
+CREATE INDEX IF NOT EXISTS idx_observations_extraction ON observations(extraction_id);
+CREATE TABLE IF NOT EXISTS purged_pages (
+    page_url TEXT PRIMARY KEY,
+    purged_at_ms INTEGER NOT NULL
+);
 ";
 
 /// How a cached extraction call uses the store.
@@ -402,6 +516,10 @@ pub async fn extract_cached<M: ChatModel>(
     let Some(cache) = cache else {
         return extractor.extract(text).await;
     };
+    if cache.store.is_purged(page.url.as_str())? {
+        // An erased page: extract, but keep nothing.
+        return extractor.extract(text).await;
+    }
     let request = extractor.prompt(text);
     let key = identity.cache_key(&request);
     let mut reused = false;
@@ -497,6 +615,120 @@ mod tests {
 
     fn llm() -> LlmProvenance {
         LlmProvenance::new("ollama", "m", sha256_hex(schema().to_string().as_bytes()))
+    }
+
+    fn file_contains(dir: &Path, needle: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    }
+
+    #[tokio::test]
+    async fn purge_erases_a_page_and_keeps_shared_results() {
+        let dir = temp_dir();
+        let store = ExtractionStore::open(&dir).unwrap();
+        let id = RequestIdentity::new("ollama", "m", "http://h");
+        let (a, b) = (
+            Url::parse("https://e.com/a").unwrap(),
+            Url::parse("https://e.com/b").unwrap(),
+        );
+        let cache = CacheUse {
+            store: &store,
+            refresh: false,
+            source_ref: None,
+        };
+        let private = extractor(r#"{"name":"Jane Private Doe"}"#, 0.0);
+        let shared = extractor(r#"{"name":"Shared"}"#, 0.0);
+        let page = |url| PageRef {
+            url,
+            content_sha256: "h",
+        };
+        // `a` alone has the private text, refreshed once (two rows); `a` and
+        // `b` both have the shared text.
+        for refresh in [false, true] {
+            let cache = CacheUse {
+                store: &store,
+                refresh,
+                source_ref: None,
+            };
+            extract_cached(
+                &private,
+                &id,
+                &mut llm(),
+                "private text",
+                &page(&a),
+                Some(&cache),
+            )
+            .await
+            .unwrap();
+        }
+        for url in [&a, &b] {
+            extract_cached(
+                &shared,
+                &id,
+                &mut llm(),
+                "shared text",
+                &page(url),
+                Some(&cache),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(file_contains(&dir, "Jane Private Doe"));
+
+        let report = store.purge_page("https://e.com/a").unwrap();
+        assert_eq!(
+            report,
+            PurgeReport {
+                page_url: "https://e.com/a".into(),
+                observations_deleted: 3,
+                extractions_deleted: 2,
+                extractions_shared: 1,
+                wal_checkpointed: true,
+            }
+        );
+        assert_eq!(store.observations("https://e.com/a").unwrap(), []);
+        assert_eq!(store.observations("https://e.com/b").unwrap().len(), 1);
+        assert!(store.is_purged("https://e.com/a").unwrap());
+        assert!(!store.is_purged("https://e.com/b").unwrap());
+        assert!(
+            !file_contains(&dir, "Jane Private Doe"),
+            "no copy left in the database or its log"
+        );
+
+        // Later calls for `a` neither reuse nor store anything.
+        let mut prov = llm();
+        extract_cached(
+            &shared,
+            &id,
+            &mut prov,
+            "shared text",
+            &page(&a),
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prov.extraction_id, None);
+        assert!(!prov.reused);
+        assert_eq!(shared.model().calls.load(Ordering::SeqCst), 2);
+        assert_eq!(store.observations("https://e.com/a").unwrap(), []);
+
+        // Purging again, or a page never seen, only records the tombstone.
+        let again = store.purge_page("https://e.com/a").unwrap();
+        assert_eq!(
+            (again.observations_deleted, again.extractions_deleted),
+            (0, 0)
+        );
+        let unseen = store.purge_page("https://e.com/new").unwrap();
+        assert_eq!(unseen.page_url, "https://e.com/new");
+        assert!(store.is_purged("https://e.com/new").unwrap());
+        drop(store);
+        let reopened = ExtractionStore::open(&dir).unwrap();
+        assert!(
+            reopened.is_purged("https://e.com/a").unwrap(),
+            "tombstone persists"
+        );
     }
 
     #[test]

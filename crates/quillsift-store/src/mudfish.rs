@@ -38,7 +38,7 @@ pub enum SkipReason {
     Blocked,
     /// Fetched successfully, but not HTML.
     NotHtml,
-    /// Its body was purged from the snapshot store.
+    /// Purged from the snapshot store (an erasure request).
     Purged,
     /// An outcome this reader does not know.
     NotObserved,
@@ -77,12 +77,28 @@ pub struct SnapshotPage {
     pub body_sha256: Option<String>,
     /// SHA-256 of the rendered DOM, when the page was rendered.
     pub rendered_sha256: Option<String>,
+    /// The page was purged from the snapshot store.
+    pub purged: bool,
+}
+
+/// A page purged from the snapshot store, with every URL it ended at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgedPage {
+    /// The page's identity in the snapshot store.
+    pub url: String,
+    /// Distinct final URLs of its snapshots, other than `url`.
+    pub final_urls: Vec<String>,
 }
 
 impl SnapshotPage {
     /// `None` when the page should be extracted; otherwise why not. Does not
     /// check whether the body is still stored (see [`SnapshotReader::html`]).
     pub fn skip_reason(&self) -> Option<SkipReason> {
+        if self.purged {
+            // Checked first: a purged page's body may still be stored
+            // because an unpurged page has identical content.
+            return Some(SkipReason::Purged);
+        }
         let ok = match self.outcome.as_str() {
             "not_modified" => true,
             "fetched" => match self.status_code {
@@ -216,8 +232,10 @@ impl SnapshotReader {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT url, final_url, outcome, status_code, content_type, observed_at_ms, \
-                 body_sha256, rendered_sha256 FROM snapshots WHERE run_id = ?1 ORDER BY url",
+                "SELECT s.url, s.final_url, s.outcome, s.status_code, s.content_type, \
+                 s.observed_at_ms, s.body_sha256, s.rendered_sha256, p.purged_at_ms \
+                 FROM snapshots s LEFT JOIN pages p ON p.url = s.url \
+                 WHERE s.run_id = ?1 ORDER BY s.url",
             )
             .map_err(|e| db_err(&e))?;
         let rows = stmt
@@ -233,11 +251,49 @@ impl SnapshotReader {
                     observed_at_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
                     body_sha256: row.get(6)?,
                     rendered_sha256: row.get(7)?,
+                    purged: row.get::<_, Option<i64>>(8)?.is_some(),
                 })
             })
             .map_err(|e| db_err(&e))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| db_err(&e))
+    }
+
+    /// Every page purged from the store, in any run.
+    ///
+    /// # Errors
+    /// Fails on a database error.
+    pub fn purged_pages(&self) -> Result<Vec<PurgedPage>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT p.url, s.final_url FROM pages p \
+                 LEFT JOIN snapshots s ON s.url = p.url AND s.final_url IS NOT NULL \
+                 AND s.final_url != p.url \
+                 WHERE p.purged_at_ms IS NOT NULL ORDER BY p.url, s.final_url",
+            )
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|e| db_err(&e))?;
+        let mut out: Vec<PurgedPage> = Vec::new();
+        for row in rows {
+            let (url, final_url) = row.map_err(|e| db_err(&e))?;
+            if out.last().is_none_or(|last| last.url != url) {
+                out.push(PurgedPage {
+                    url: url.clone(),
+                    final_urls: Vec::new(),
+                });
+            }
+            if let (Some(last), Some(final_url)) = (out.last_mut(), final_url) {
+                if last.final_urls.last() != Some(&final_url) {
+                    last.final_urls.push(final_url);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// A handle for reading page bodies; it does not use the database, so
@@ -294,6 +350,7 @@ mod tests {
             observed_at_ms: 1,
             body_sha256: None,
             rendered_sha256: None,
+            purged: false,
         }
     }
 
@@ -302,6 +359,9 @@ mod tests {
         let html = "text/html; charset=utf-8";
         assert_eq!(page("fetched", Some(200), html).skip_reason(), None);
         assert_eq!(page("not_modified", Some(304), html).skip_reason(), None);
+        let mut purged = page("fetched", Some(200), html);
+        purged.purged = true;
+        assert_eq!(purged.skip_reason(), Some(SkipReason::Purged));
         assert_eq!(
             page("fetched", Some(200), "application/pdf").skip_reason(),
             Some(SkipReason::NotHtml)
@@ -326,6 +386,48 @@ mod tests {
             page("something_new", None, html).skip_reason(),
             Some(SkipReason::NotObserved)
         );
+    }
+
+    #[test]
+    fn lists_purged_pages_with_every_final_url() {
+        let dir = std::env::temp_dir().join(format!("quillsift-purged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("snapshots.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('format_version', '1');
+             CREATE TABLE pages (url TEXT PRIMARY KEY, first_seen_run TEXT NOT NULL,
+                 first_seen_ms INTEGER NOT NULL, purged_at_ms INTEGER);
+             CREATE TABLE snapshots (run_id TEXT, url TEXT, final_url TEXT);
+             INSERT INTO pages VALUES ('https://e.com/r', 'r1', 1, 5),
+                                      ('https://e.com/p', 'r1', 1, 5),
+                                      ('https://e.com/kept', 'r1', 1, NULL);
+             INSERT INTO snapshots VALUES
+                 ('r1', 'https://e.com/r', 'https://e.com/one'),
+                 ('r2', 'https://e.com/r', 'https://e.com/two'),
+                 ('r3', 'https://e.com/r', 'https://e.com/two'),
+                 ('r4', 'https://e.com/r', 'https://e.com/r'),
+                 ('r1', 'https://e.com/p', NULL),
+                 ('r1', 'https://e.com/kept', 'https://e.com/elsewhere');",
+        )
+        .unwrap();
+        drop(conn);
+        let purged = SnapshotReader::open(&dir).unwrap().purged_pages().unwrap();
+        assert_eq!(
+            purged,
+            [
+                PurgedPage {
+                    url: "https://e.com/p".into(),
+                    final_urls: vec![],
+                },
+                PurgedPage {
+                    url: "https://e.com/r".into(),
+                    final_urls: vec!["https://e.com/one".into(), "https://e.com/two".into()],
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

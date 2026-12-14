@@ -13,7 +13,7 @@ use quillsift_html::StructuralExtractor;
 use quillsift_llm::ChatModel;
 
 use crate::{
-    extract_cached, CacheUse, ExtractionStore, PageRef, RequestIdentity, SkipReason,
+    extract_cached, CacheUse, ExtractionStore, PageRef, PurgeReport, RequestIdentity, SkipReason,
     SnapshotReader, SnapshotRun,
 };
 
@@ -74,6 +74,9 @@ pub struct RunExtraction {
     pub summary: RunSummary,
     /// One result per page of the run, by URL.
     pub pages: Vec<PageResult>,
+    /// Pages purged from the snapshot store (in any run) whose stored
+    /// results were deleted from the extraction store by this call.
+    pub purged: Vec<PurgeReport>,
 }
 
 /// How to extract a run.
@@ -99,6 +102,20 @@ fn page_result(url: &str, status: PageStatus) -> PageResult {
     }
 }
 
+/// Carries every erasure in the snapshot store into the extraction store,
+/// under every URL the page may be stored as. Returns what was purged now.
+fn carry_over_purges(reader: &SnapshotReader, store: &ExtractionStore) -> Result<Vec<PurgeReport>> {
+    let mut purged = Vec::new();
+    for page in reader.purged_pages()? {
+        for url in std::iter::once(&page.url).chain(&page.final_urls) {
+            if !store.is_purged(url)? {
+                purged.push(store.purge_page(url)?);
+            }
+        }
+    }
+    Ok(purged)
+}
+
 /// Extracts every HTML page of a `MudFish` snapshot run, reading pages from
 /// the snapshot store and answering unchanged requests from `store`.
 ///
@@ -117,7 +134,9 @@ pub async fn extract_run<M: ChatModel>(
     let run = reader.resolve_run(options.run)?;
     let pages = reader.pages(&run.run_id)?;
     let blobs = reader.blobs();
+    let purged = carry_over_purges(&reader, store)?;
     drop(reader);
+
     let cache = CacheUse {
         store,
         refresh: options.refresh,
@@ -204,5 +223,6 @@ pub async fn extract_run<M: ChatModel>(
         run,
         summary,
         pages: results,
+        purged,
     })
 }

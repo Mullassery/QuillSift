@@ -29,6 +29,9 @@ pub enum Command {
     /// for pages whose input changed. Prints one JSON object per page, then a
     /// summary line.
     ExtractChanged(ExtractChangedArgs),
+    /// Delete everything an extraction store holds about pages (erasure
+    /// requests). Purged URLs are never stored or reused again.
+    PurgeExtractions(PurgeExtractionsArgs),
     /// Legacy bounded crawl; prefer `MudFish` for new crawling and JS rendering.
     Crawl(CrawlArgs),
 }
@@ -200,6 +203,17 @@ pub struct ExtractChangedArgs {
     /// Simultaneous extractions.
     #[arg(long, default_value_t = 4)]
     pub concurrency: usize,
+}
+
+/// Arguments for `purge-extractions`.
+#[derive(Debug, Args)]
+pub struct PurgeExtractionsArgs {
+    /// Extraction store directory.
+    #[arg(long)]
+    pub cache: PathBuf,
+    /// Page URLs to purge.
+    #[arg(required = true)]
+    pub urls: Vec<String>,
 }
 
 #[cfg(test)]
@@ -410,6 +424,30 @@ mod tests {
             ])
             .is_err(),
             "--cache is required"
+        );
+    }
+
+    #[test]
+    fn parses_purge_extractions() {
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "purge-extractions",
+            "--cache",
+            "c",
+            "https://e.com/a",
+            "https://e.com/b",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::PurgeExtractions(args) => {
+                assert_eq!(args.cache, PathBuf::from("c"));
+                assert_eq!(args.urls, ["https://e.com/a", "https://e.com/b"]);
+            }
+            _ => panic!("expected purge-extractions"),
+        }
+        assert!(
+            Cli::try_parse_from(["quillsift", "purge-extractions", "--cache", "c"]).is_err(),
+            "a URL is required"
         );
     }
 
