@@ -44,7 +44,9 @@ for page in report["pages"]:
 `fetch` never needs an LLM or credentials. `crawl` is a legacy fallback: it is
 breadth-first, same-origin by default, deduplicates URLs and returns per-page
 failures without aborting the job, but new crawling and JavaScript-rendering
-work should use [MudFish](https://pypi.org/project/mudfish/). `extract` supports
+work should use [MudFish](https://pypi.org/project/mudfish/): crawl with
+`include_html=True` and pass each `page.html` to `parse_html(html,
+base_url=page.final_url)`, so pages are not fetched twice. `extract` supports
 `provider="openai"`
 (`OpenAI`-compatible `/chat/completions`) and `provider="ollama"` (`/api/chat`);
 output must parse as JSON and validate against the schema, with bounded repair.
