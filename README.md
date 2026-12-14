@@ -277,6 +277,28 @@ for page in run["pages"]:
   `"latest"` (default) or `"previous"`; `concurrency=` bounds simultaneous
   model calls.
 
+Then see what changed in the extracted data, and why:
+
+```python
+d = quillsift.diff_extractions("./snaps", cache="./extractions")  # previous vs latest
+d["summary"]  # {"changed": 3, "added": 1, "removed": 1, "unchanged": 4870,
+              #  "changed_by": {"page": 2, "model": 1}}
+for page in d["pages"]:
+    page["url"], page["change"], page.get("causes"), page.get("fields")
+    # "https://example.com/p/42", "changed", ["page"],
+    # [{"path": "/price", "change": "changed", "before": 10, "after": 12}]
+```
+
+- **Why it changed:** `causes` separates `page` (the site changed) from
+  `text_extraction` (same HTML, different content scope), `schema`, `model`,
+  `settings`, `prompt` and `rerun`. Switching models across a whole site no
+  longer looks like the whole site changed.
+- **Pages with a result on one side only:** these are `added` or `removed`,
+  with a `reason` such as `gone` or `not_in_run`.
+- **One page's whole history:** `quillsift.extraction_history("./extractions",
+  url)` lists every stored result, oldest first, each compared with the one
+  before.
+
 The store format, including the exact cache key, is specified in
 [docs/EXTRACTION_STORE_FORMAT.md](docs/EXTRACTION_STORE_FORMAT.md).
 
@@ -311,6 +333,12 @@ OPENAI_API_KEY=... quillsift extract https://example.com --schema schema.json \
 # then a summary line. Only changed pages reach the model.
 OPENAI_API_KEY=... quillsift extract-changed --snapshots ./snaps \
   --cache ./extractions --schema schema.json --model gpt-4o-mini
+
+# What changed in the extracted data between the last two runs, and why.
+quillsift diff-extractions --snapshots ./snaps --cache ./extractions
+
+# Every stored result for one page (JSON lines).
+quillsift extraction-history --cache ./extractions https://example.com/p/42
 
 # Erasure request: delete everything stored about a page.
 quillsift purge-extractions --cache ./extractions https://example.com/person

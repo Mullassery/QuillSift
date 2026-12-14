@@ -56,7 +56,10 @@ class Handler(BaseHTTPRequestHandler):
             body = {"choices": [{"message": {"role": "assistant", "content": content}}]}
             self._send(json.dumps(body).encode(), "application/json")
         elif self.path.endswith("/api/chat"):
-            body = {"message": {"role": "assistant", "content": '{"title":"Extracted"}'}}
+            user = type(self).last_request["messages"][-1]["content"]
+            # The answer depends on the page, so extraction diffs see changes.
+            reply = '{"title":"Extracted","edition":2}' if "version two" in user else '{"title":"Extracted"}'
+            body = {"message": {"role": "assistant", "content": reply}}
             self._send(json.dumps(body).encode(), "application/json")
         else:
             self.send_error(404)
@@ -243,7 +246,7 @@ def check_extract_changed(base):
         assert prov["llm"]["extraction_id"] == next(
             p for p in first["pages"] if p["url"].endswith("/a")
         )["provenance"]["llm"]["extraction_id"]
-        assert by_url["/b"]["data"] == {"title": "Extracted"}
+        assert by_url["/b"]["data"] == {"title": "Extracted", "edition": 2}
 
         assert sorted(r["page_url"] for r in first["purged"]) == [
             "https://site.test/purged", "https://site.test/purged-copy",
@@ -252,6 +255,50 @@ def check_extract_changed(base):
 
         again = quillsift.extract_changed(snaps, SCHEMA, cache=cache, run="latest", **opts)
         assert again["summary"]["reused"] == 3 and Handler.calls == 4
+
+        # Extraction diffs: previous against latest by default.
+        d = quillsift.diff_extractions(snaps, cache=cache)
+        assert (d["before"]["run_id"], d["after"]["run_id"]) == ("run-one-1111", "run-two-2222")
+        assert d["summary"] == {
+            "added": 1, "removed": 0, "changed": 1, "unchanged": 1, "changed_by": {"page": 1},
+        }, d["summary"]
+        pages = {p["url"].replace("https://site.test", ""): p for p in d["pages"]}
+        assert sorted(pages) == ["/b", "/new"], "unchanged pages are left out"
+        b = pages["/b"]
+        assert (b["change"], b["causes"]) == ("changed", ["page"])
+        assert b["fields"] == [{"path": "/edition", "change": "added", "after": 2}]
+        assert b["before"] == {"title": "Extracted"} and b["after"]["edition"] == 2
+        assert (pages["/new"]["change"], pages["/new"]["reason"]) == ("added", "not_in_run")
+
+        back = quillsift.diff_extractions(
+            snaps, cache=cache, before="run-two", after="run-one", include_unchanged=True
+        )
+        pages = {p["url"].replace("https://site.test", ""): p for p in back["pages"]}
+        assert (pages["/new"]["change"], pages["/new"]["reason"]) == ("removed", "not_in_run")
+        assert pages["/b"]["fields"] == [{"path": "/edition", "change": "removed", "before": 2}]
+        assert pages["/a"]["change"] == "unchanged" and "causes" not in pages["/a"], "same result"
+        assert quillsift.diff_extractions(snaps, cache=cache, schema=SCHEMA)["summary"] == d["summary"]
+
+        history = quillsift.extraction_history(cache, "https://site.test/b")
+        assert [h["reused"] for h in history] == [False, False, True]
+        assert "causes" not in history[0]
+        assert history[1]["causes"] == ["page"]
+        assert history[1]["fields"] == [{"path": "/edition", "change": "added", "after": 2}]
+        assert (history[2]["causes"], history[2]["fields"]) == ([], [])
+        assert history[1]["setup"]["model"] == "test-model"
+        assert history[1]["source_ref"] == "mudfish:run-two-2222"
+        assert quillsift.extraction_history(cache, "https://site.test/b", schema={"type": "object"}) == []
+
+        for bad in [
+            lambda: quillsift.diff_extractions(snaps, cache=cache, schema={"type": "object"}),
+            lambda: quillsift.diff_extractions(snaps, cache=cache, after="zzz"),
+        ]:
+            try:
+                bad()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("expected ValueError")
 
         # MudFish purges /b (an erasure request). The next run deletes what
         # the extraction store holds about it and does not extract it.

@@ -66,6 +66,12 @@ model anyway. `purge_extractions(cache, url)` erases a page from the store
 (nothing is kept for it afterwards), and pages purged in MudFish are erased
 by the next `extract_changed`.
 
+`diff_extractions("./snaps", cache="./extractions")` compares two runs'
+results field by field (JSON Pointer paths with before/after) and says why
+each page's result differs: `page`, `text_extraction`, `schema`, `model`,
+`settings`, `prompt` or `rerun`. `extraction_history(cache, url)` shows one
+page's results over time.
+
 Provenance: `fetch(..., format="json")` and crawled pages include a
 `provenance` dict (`source_url`, `fetched_at_ms`, `http_status`,
 `content_sha256`, `extractor`). `extract(..., provenance=True)` returns

@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod diff;
 mod mudfish;
 mod run;
 
@@ -26,6 +27,11 @@ use quillsift_core::{sha256_hex, LlmProvenance, Result, ScrapeError, EXTRACTOR};
 use quillsift_extract::LlmExtractor;
 use quillsift_llm::{ChatModel, ChatRequest};
 
+pub use diff::{
+    causes, diff_runs, diff_values, history, Cause, ExtractionChange, ExtractionDiffSummary,
+    ExtractionRunDiff, ExtractionSetup, FieldChange, FieldChangeKind, HistoryEntry, MissingReason,
+    PageExtractionDiff, ResultRecord, RunDiffOptions,
+};
 pub use mudfish::{Blobs, PurgedPage, SkipReason, SnapshotPage, SnapshotReader, SnapshotRun};
 pub use run::{extract_run, PageResult, PageStatus, RunExtraction, RunOptions, RunSummary};
 
@@ -42,6 +48,12 @@ fn now_ms() -> u64 {
 
 fn db_err(err: &rusqlite::Error) -> ScrapeError {
     ScrapeError::Unsupported(format!("extraction store: {err}"))
+}
+
+/// SHA-256 of a schema as recorded in provenance and the store: compact
+/// JSON with sorted keys.
+pub fn schema_sha256(schema: &Value) -> String {
+    sha256_hex(schema.to_string().as_bytes())
 }
 
 /// The temperature as the shortest string that round-trips an `f32`.
@@ -415,6 +427,74 @@ impl ExtractionStore {
         })
     }
 
+    fn records(&self, filter: &str, value: &str) -> Result<Vec<diff::ResultRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT o.observed_at_ms, o.page_url, o.reused, o.content_sha256, o.source_ref, \
+                 e.extraction_id, e.cache_key, e.created_at_ms, e.input_sha256, e.provider, \
+                 e.model, e.endpoint, e.temperature, e.max_tokens, e.schema_sha256, \
+                 e.extractor, e.data_json FROM observations o \
+                 JOIN extractions e ON e.extraction_id = o.extraction_id \
+                 WHERE {filter} = ?1 ORDER BY o.observed_at_ms, o.rowid"
+            ))
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![value], |row| {
+                let data: String = row.get(16)?;
+                Ok((
+                    diff::ResultRecord {
+                        observed_at_ms: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                        page_url: row.get(1)?,
+                        reused: row.get(2)?,
+                        content_sha256: row.get(3)?,
+                        source_ref: row.get(4)?,
+                        extraction_id: row.get(5)?,
+                        cache_key: row.get(6)?,
+                        extracted_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+                        input_sha256: row.get(8)?,
+                        setup: diff::ExtractionSetup {
+                            provider: row.get(9)?,
+                            model: row.get(10)?,
+                            endpoint: row.get(11)?,
+                            temperature: row.get(12)?,
+                            max_tokens: row.get(13)?,
+                            schema_sha256: row.get(14)?,
+                            extractor: row.get(15)?,
+                        },
+                        data: Value::Null,
+                    },
+                    data,
+                ))
+            })
+            .map_err(|e| db_err(&e))?;
+        rows.map(|row| {
+            let (mut record, data) = row.map_err(|e| db_err(&e))?;
+            record.data = serde_json::from_str(&data).map_err(|err| {
+                ScrapeError::Parse(format!("stored extraction is not JSON: {err}"))
+            })?;
+            Ok(record)
+        })
+        .collect()
+    }
+
+    /// Every use of the store for `page_url`, with its result, oldest first.
+    ///
+    /// # Errors
+    /// Fails on a database error.
+    pub fn records_for_page(&self, page_url: &str) -> Result<Vec<diff::ResultRecord>> {
+        self.records("o.page_url", &page_key(page_url))
+    }
+
+    /// Every use of the store recorded with `source_ref` (e.g.
+    /// `mudfish:<run_id>`), with its result, oldest first.
+    ///
+    /// # Errors
+    /// Fails on a database error.
+    pub fn records_for_source(&self, source_ref: &str) -> Result<Vec<diff::ResultRecord>> {
+        self.records("o.source_ref", source_ref)
+    }
+
     /// Every observation of `page_url`, oldest first.
     ///
     /// # Errors
@@ -474,6 +554,7 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE INDEX IF NOT EXISTS idx_observations_page ON observations(page_url, observed_at_ms);
 CREATE INDEX IF NOT EXISTS idx_observations_extraction ON observations(extraction_id);
+CREATE INDEX IF NOT EXISTS idx_observations_source ON observations(source_ref, observed_at_ms);
 CREATE TABLE IF NOT EXISTS purged_pages (
     page_url TEXT PRIMARY KEY,
     purged_at_ms INTEGER NOT NULL

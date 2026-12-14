@@ -20,6 +20,8 @@ async fn main() -> ExitCode {
         Command::Extract(args) => commands::extract(args).await,
         Command::ExtractChanged(args) => commands::extract_changed(args).await,
         Command::PurgeExtractions(args) => commands::purge_extractions(&args),
+        Command::DiffExtractions(args) => commands::diff_extractions(&args),
+        Command::ExtractionHistory(args) => commands::extraction_history(&args),
         Command::Crawl(args) => commands::crawl(args).await,
     };
     match result {

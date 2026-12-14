@@ -23,6 +23,7 @@ quillsift-llm.workspace = true
 quillsift-store.workspace = true
 http.workspace = true
 pyo3.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true

@@ -16,12 +16,13 @@ use quillsift_fetch::Fetcher;
 use quillsift_html::StructuralExtractor;
 use quillsift_llm::{build_provider, ChatModel, ProviderConfig, ProviderKind};
 use quillsift_store::{
-    extract_cached, extract_run, CacheUse, ExtractionStore, PageRef, RequestIdentity, RunOptions,
+    diff_runs, extract_cached, extract_run, history, schema_sha256, CacheUse, ExtractionChange,
+    ExtractionRunDiff, ExtractionStore, PageRef, RequestIdentity, RunDiffOptions, RunOptions,
 };
 
 use crate::cli::{
-    CrawlArgs, ExtractArgs, ExtractChangedArgs, FetchArgs, Format, LlmArgs, Provider,
-    PurgeExtractionsArgs,
+    CrawlArgs, DiffExtractionsArgs, DiffOutput, ExtractArgs, ExtractChangedArgs,
+    ExtractionHistoryArgs, FetchArgs, Format, LlmArgs, Provider, PurgeExtractionsArgs,
 };
 
 /// CLI result type: any error type that is thread-safe and printable.
@@ -252,6 +253,122 @@ pub async fn extract_changed(args: ExtractChangedArgs) -> CliResult {
             "purged": result.purged,
         })
     );
+    Ok(())
+}
+
+fn schema_hash(
+    path: Option<&Path>,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    path.map(|p| read_schema(p).map(|schema| schema_sha256(&schema)))
+        .transpose()
+}
+
+/// Runs `diff-extractions`.
+///
+/// # Errors
+/// Returns snapshot store or extraction store errors, or an unknown or
+/// unextracted run.
+pub fn diff_extractions(args: &DiffExtractionsArgs) -> CliResult {
+    let schema = schema_hash(args.schema.as_deref())?;
+    let diff = diff_runs(
+        &ExtractionStore::open(&args.cache)?,
+        &RunDiffOptions {
+            snapshot_store: &args.snapshots,
+            before: &args.before,
+            after: &args.after,
+            schema_sha256: schema.as_deref(),
+            include_unchanged: args.include_unchanged,
+        },
+    )?;
+    match args.output {
+        DiffOutput::Json => println!("{}", serde_json::to_string(&diff)?),
+        DiffOutput::Summary => print!("{}", summary_text(&diff)),
+    }
+    Ok(())
+}
+
+fn short(value: Option<&Value>) -> String {
+    const MAX: usize = 80;
+    let text = value.map_or_else(|| "-".to_owned(), Value::to_string);
+    if text.chars().count() > MAX {
+        format!("{}…", text.chars().take(MAX).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// The readable form of a run comparison.
+fn summary_text(diff: &ExtractionRunDiff) -> String {
+    use std::fmt::Write as _;
+    let s = &diff.summary;
+    let mut out = format!(
+        "extractions {} -> {}: {} changed, {} added, {} removed, {} unchanged\n",
+        diff.before.run_id, diff.after.run_id, s.changed, s.added, s.removed, s.unchanged
+    );
+    if !s.changed_by.is_empty() {
+        let by: Vec<String> = s
+            .changed_by
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect();
+        let _ = writeln!(out, "changed by: {}", by.join(", "));
+    }
+    for page in &diff.pages {
+        let label = match page.change {
+            ExtractionChange::Added => "added",
+            ExtractionChange::Removed => "removed",
+            ExtractionChange::Changed => "changed",
+            ExtractionChange::Unchanged => "unchanged",
+        };
+        let detail = match (&page.reason, page.causes.as_slice()) {
+            (Some(reason), _) => format!(
+                " ({})",
+                serde_json::to_value(reason)
+                    .unwrap_or_default()
+                    .as_str()
+                    .unwrap_or_default()
+            ),
+            (None, []) => String::new(),
+            (None, causes) => format!(
+                " [{}]",
+                causes
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let _ = writeln!(out, "{label:<9} {}{detail}", page.url);
+        for field in &page.fields {
+            let path = if field.path.is_empty() {
+                "/"
+            } else {
+                &field.path
+            };
+            let _ = writeln!(
+                out,
+                "    {path}: {} -> {}",
+                short(field.before.as_ref()),
+                short(field.after.as_ref())
+            );
+        }
+    }
+    out
+}
+
+/// Runs `extraction-history`: one JSON object per stored use, oldest first.
+///
+/// # Errors
+/// Returns extraction store errors.
+pub fn extraction_history(args: &ExtractionHistoryArgs) -> CliResult {
+    let schema = schema_hash(args.schema.as_deref())?;
+    for entry in history(
+        &ExtractionStore::open(&args.cache)?,
+        &args.url,
+        schema.as_deref(),
+    )? {
+        println!("{}", serde_json::to_string(&entry)?);
+    }
     Ok(())
 }
 
