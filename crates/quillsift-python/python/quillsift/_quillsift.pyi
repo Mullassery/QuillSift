@@ -1,3 +1,4 @@
+import os
 from typing import Any, Dict, List, Literal, Optional, Union
 
 __version__: str
@@ -32,6 +33,8 @@ def extract(
     max_input_chars: int = 100000,
     provenance: bool = False,
     content: Literal["main", "full"] = "main",
+    cache: Optional[Union[str, "os.PathLike[str]"]] = None,
+    refresh: bool = False,
 ) -> Dict[str, Any]: ...
 
 def extract_html(
@@ -51,6 +54,27 @@ def extract_html(
     content: Literal["main", "full"] = "main",
     fetched_at_ms: Optional[int] = None,
     http_status: Optional[int] = None,
+    cache: Optional[Union[str, "os.PathLike[str]"]] = None,
+    refresh: bool = False,
+) -> Dict[str, Any]: ...
+
+def extract_changed(
+    snapshot_store: Union[str, "os.PathLike[str]"],
+    schema: Union[str, Dict[str, Any]],
+    *,
+    cache: Union[str, "os.PathLike[str]"],
+    run: str = "latest",
+    provider: Literal["openai", "ollama"] = "openai",
+    base_url: Optional[str] = None,
+    model: str,
+    api_key_env: str = "OPENAI_API_KEY",
+    allow_private: bool = False,
+    max_attempts: int = 3,
+    temperature: float = 0.0,
+    max_input_chars: int = 100000,
+    content: Literal["main", "full"] = "main",
+    refresh: bool = False,
+    concurrency: int = 4,
 ) -> Dict[str, Any]: ...
 
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.

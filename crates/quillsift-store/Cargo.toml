@@ -1,0 +1,25 @@
+[package]
+name = "quillsift-store"
+description = "Extraction store for QuillSift: reuse LLM results for unchanged input, and read MudFish snapshot stores"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quillsift-core.workspace = true
+quillsift-llm.workspace = true
+quillsift-extract.workspace = true
+quillsift-html.workspace = true
+futures-util.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { workspace = true }
+serde_json.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+async-trait = "0.1"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

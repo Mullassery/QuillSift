@@ -112,6 +112,8 @@ locked versions; `cargo deny check` passes with the allowlist in
 | htmd | 0.5.6 | HTML→Markdown | Apache-2.0 | adopted |
 | dom_smoothie | 0.20.0 | main-content extraction (Rust port of Mozilla Readability); no `unsafe`, no network | MIT | adopted 2026-12 |
 | dom_query | 0.30.0 | DOM for `dom_smoothie` (html5ever-based) | MIT | adopted (transitive) |
+| rusqlite | 0.43.0 | extraction store; read-only access to MudFish snapshot stores (`bundled` SQLite) | MIT | adopted 2026-12 (same version as MudFish) |
+| libsqlite3-sys | 0.40.0 | bundled SQLite for `rusqlite` (SQLite itself is public domain) | MIT | adopted (transitive) |
 | url | 2.5.8 | URL handling | MIT OR Apache-2.0 | adopted |
 | http | 1.5.0 | header map | MIT OR Apache-2.0 | adopted |
 | thiserror | 2.0.21 | error enums | MIT OR Apache-2.0 | adopted |

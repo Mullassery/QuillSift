@@ -231,6 +231,50 @@ for page in mudfish.crawl("https://example.com", depth=1, include_html=True):
     )
 ```
 
+### Re-extracting only what changed
+
+LLM calls are the expensive part of watching a site over time. Give `extract`
+or `extract_html` an extraction store with `cache=` and QuillSift remembers
+every validated result, keyed by the exact request the model received: page
+text, schema, model, endpoint, temperature and prompt. The same request again
+is answered from the store, with no model call:
+
+```python
+result = quillsift.extract_html(page.html, schema, page_url=page.final_url,
+                                model="gpt-4o-mini", cache="./extractions")
+```
+
+With MudFish's snapshot store, `extract_changed` does this for a whole crawl.
+It reads the pages MudFish stored (no fetching) and calls the model only for
+pages whose input changed:
+
+```python
+mudfish.crawl("https://example.com", depth=2, snapshot_store="./snaps")   # weekly
+run = quillsift.extract_changed("./snaps", schema, cache="./extractions",
+                                model="gpt-4o-mini")
+run["summary"]   # {"extracted": 125, "reused": 4875, "failed": 0, "skipped": 12}
+for page in run["pages"]:
+    page["url"], page["status"], page.get("data")
+```
+
+- **`status`:** `extracted` (model called), `reused` (stored result),
+  `failed` (with `error`), or `skipped` (with `reason`: `gone`,
+  `unavailable`, `blocked`, `not_html`, `purged`, `not_observed`). A skipped
+  page's earlier results are no longer current.
+- **No change logic to maintain.** A new schema, model, prompt, content scope
+  or input limit changes the request, so the model is asked again.
+  Markup-only changes to a page do not change its text, so they do not.
+- **Forcing a re-run:** `refresh=True` (CLI `--refresh`) asks the model anyway
+  and stores the new result.
+- **History:** every result and every use is kept (nothing is overwritten),
+  which is the basis for comparing extractions over time.
+- **Choosing the run:** `run=` takes a MudFish run id, a unique prefix of one,
+  `"latest"` (default) or `"previous"`; `concurrency=` bounds simultaneous
+  model calls.
+
+The store format, including the exact cache key, is specified in
+[docs/EXTRACTION_STORE_FORMAT.md](docs/EXTRACTION_STORE_FORMAT.md).
+
 ### CLI
 
 ```bash
@@ -253,6 +297,15 @@ quillsift extract http://localhost:8080/ \
 # Extract from a saved page instead of fetching it; the URL is the page's address.
 OPENAI_API_KEY=... quillsift extract https://example.com/page \
   --html-file page.html --schema schema.json --model gpt-4o-mini
+
+# Reuse stored results for unchanged requests (--refresh to ask anyway).
+OPENAI_API_KEY=... quillsift extract https://example.com --schema schema.json \
+  --model gpt-4o-mini --cache ./extractions
+
+# Every page of the latest MudFish snapshot run; one JSON line per page,
+# then a summary line. Only changed pages reach the model.
+OPENAI_API_KEY=... quillsift extract-changed --snapshots ./snaps \
+  --cache ./extractions --schema schema.json --model gpt-4o-mini
 ```
 
 Extraction receives the deterministic visible text, not raw HTML. The output must
@@ -269,6 +322,7 @@ fixed; document content is fenced and cannot change it.
 | Graph execution | Typed DAG, bounded concurrency, deadlines, cancellation, retries, failure isolation |
 | LLM extraction | OpenAI-compatible `/chat/completions` and Ollama `/api/chat`; no provider lock-in |
 | Provenance | Source URL, fetch time, status, content SHA-256, extractor version; model and schema hash for LLM output |
+| Change-aware extraction | An extraction store reuses results for unchanged requests; `extract_changed` re-extracts only the changed pages of a MudFish crawl |
 | Schema validation | JSON Schema validation with a bounded repair budget and explicit errors |
 | Interfaces | `quillsift` CLI and `quillsift` Python package (PyO3, GIL released) |
 | Foundations | Rust workspace, `#![forbid(unsafe_code)]` core crates, Apache-2.0 |
@@ -289,6 +343,13 @@ model input can be traced back to its page.
   `page_url` as `source_url` and hashes the HTML as given. `fetched_at_ms` and
   `http_status` appear only when you pass them; QuillSift did not fetch the page.
   For a MudFish page fetched over plain HTTP, `content_sha256` matches MudFish's.
+- With an extraction store (`cache=`, `extract_changed`), `llm` also has
+  `extraction_id`, `extracted_at_ms` (when the model produced the result) and
+  `reused: true` when no model call was made. The other fields describe the
+  page in this call.
+- `extract_changed` records each MudFish page's URL after redirects as
+  `source_url`, its crawl time as `fetched_at_ms` and its status (304 when
+  MudFish revalidated it) as `http_status`.
 - `parse_html` output has no provenance: QuillSift did not fetch that HTML.
 
 Provenance records facts about the fetch. It does not check the site's terms

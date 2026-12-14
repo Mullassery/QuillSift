@@ -14,9 +14,14 @@ use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
 use quillsift_html::StructuralExtractor;
-use quillsift_llm::{build_provider, ProviderConfig, ProviderKind};
+use quillsift_llm::{build_provider, ChatModel, ProviderConfig, ProviderKind};
+use quillsift_store::{
+    extract_cached, extract_run, CacheUse, ExtractionStore, PageRef, RequestIdentity, RunOptions,
+};
 
-use crate::cli::{CrawlArgs, ExtractArgs, FetchArgs, Format, Provider};
+use crate::cli::{
+    CrawlArgs, ExtractArgs, ExtractChangedArgs, FetchArgs, Format, LlmArgs, Provider,
+};
 
 /// CLI result type: any error type that is thread-safe and printable.
 pub type CliResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -90,12 +95,15 @@ pub async fn crawl(args: CrawlArgs) -> CliResult {
     Ok(())
 }
 
-/// Runs `extract`.
-///
-/// # Errors
-/// Returns configuration, fetch, extraction or serialization errors. The API
-/// key is read from an environment variable, never a command-line argument.
-pub async fn extract(args: ExtractArgs) -> CliResult {
+/// A ready extractor with what identifies its requests in a store.
+struct Llm {
+    extractor: LlmExtractor<Box<dyn ChatModel>>,
+    identity: RequestIdentity,
+    provenance: LlmProvenance,
+    structural: StructuralExtractor,
+}
+
+fn build_llm(args: &LlmArgs) -> Result<Llm, Box<dyn std::error::Error + Send + Sync>> {
     let schema = read_schema(&args.schema)?;
 
     let mut llm_policy = policy(args.allow_private);
@@ -117,48 +125,84 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
         llm_policy.headers.insert("authorization", header);
     }
 
-    let llm_http = Fetcher::new(llm_policy)?;
-    let kind = match args.provider {
-        Provider::Openai => ProviderKind::OpenAiCompatible,
-        Provider::Ollama => ProviderKind::Ollama,
+    let (kind, provider) = match args.provider {
+        Provider::Openai => (ProviderKind::OpenAiCompatible, "openai"),
+        Provider::Ollama => (ProviderKind::Ollama, "ollama"),
     };
-    let provider_config = ProviderConfig {
-        kind,
-        base_url: args.base_url,
-        model: args.model,
-    };
-    let llm = LlmProvenance {
-        provider: match args.provider {
-            Provider::Openai => "openai",
-            Provider::Ollama => "ollama",
-        }
-        .to_owned(),
-        model: provider_config.model.clone(),
-        schema_sha256: sha256_hex(serde_json::to_string(&schema)?.as_bytes()),
-    };
-    let model = build_provider(llm_http, &provider_config)?;
-    let extraction_config = ExtractionConfig {
-        max_attempts: args.max_attempts,
-        temperature: args.temperature.unwrap_or(0.0),
-        max_input_chars: args.max_input_chars.unwrap_or(100_000),
-        max_tokens: None,
-    };
-    let extractor = LlmExtractor::new(model, schema, extraction_config)?;
+    let provenance = LlmProvenance::new(
+        provider,
+        args.model.clone(),
+        sha256_hex(serde_json::to_string(&schema)?.as_bytes()),
+    );
+    let identity = RequestIdentity::new(provider, &args.model, &args.base_url);
+    let model = build_provider(
+        Fetcher::new(llm_policy)?,
+        &ProviderConfig {
+            kind,
+            base_url: args.base_url.clone(),
+            model: args.model.clone(),
+        },
+    )?;
+    let extractor = LlmExtractor::new(
+        model,
+        schema,
+        ExtractionConfig {
+            max_attempts: args.max_attempts,
+            temperature: args.temperature.unwrap_or(0.0),
+            max_input_chars: args.max_input_chars.unwrap_or(100_000),
+            max_tokens: None,
+        },
+    )?;
+    Ok(Llm {
+        extractor,
+        identity,
+        provenance,
+        structural: StructuralExtractor::with_scope(args.content.into()),
+    })
+}
 
-    let structural = StructuralExtractor::with_scope(args.content.into());
+/// Runs `extract`.
+///
+/// # Errors
+/// Returns configuration, fetch, store, provider or validation errors.
+pub async fn extract(args: ExtractArgs) -> CliResult {
+    let Llm {
+        extractor,
+        identity,
+        provenance: mut llm,
+        structural,
+    } = build_llm(&args.llm)?;
+    let store = args.cache.as_ref().map(ExtractionStore::open).transpose()?;
+
     let (content, mut provenance) = if let Some(path) = &args.html_file {
         let html = read_html(path, FetchPolicy::default().max_decompressed_bytes)?;
         let content = structural.extract(&html, &args.url)?;
         let provenance = Provenance::for_supplied_html(args.url.clone(), &html, None, None);
         (content, provenance)
     } else {
-        let document = Fetcher::new(policy(args.allow_private))?
+        let document = Fetcher::new(policy(args.llm.allow_private))?
             .fetch(&args.url)
             .await?;
         let content = structural.extract(&document.html, &document.url)?;
         (content, document.provenance())
     };
-    let value = extractor.extract(&content.text).await?;
+    let cache = store.as_ref().map(|store| CacheUse {
+        store,
+        refresh: args.refresh,
+        source_ref: None,
+    });
+    let value = extract_cached(
+        &extractor,
+        &identity,
+        &mut llm,
+        &content.text,
+        &PageRef {
+            url: &provenance.source_url,
+            content_sha256: &provenance.content_sha256,
+        },
+        cache.as_ref(),
+    )
+    .await?;
     if args.provenance {
         provenance.llm = Some(llm);
         let wrapped = serde_json::json!({ "data": value, "provenance": provenance });
@@ -166,6 +210,43 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
     } else {
         println!("{}", serde_json::to_string_pretty(&value)?);
     }
+    Ok(())
+}
+
+/// Runs `extract-changed`: one JSON line per page, then a summary line.
+///
+/// # Errors
+/// Returns configuration, snapshot store or extraction store errors;
+/// per-page failures are reported in the output.
+pub async fn extract_changed(args: ExtractChangedArgs) -> CliResult {
+    let Llm {
+        extractor,
+        identity,
+        provenance,
+        structural,
+    } = build_llm(&args.llm)?;
+    let store = ExtractionStore::open(&args.cache)?;
+    let result = extract_run(
+        &extractor,
+        &identity,
+        &provenance,
+        &structural,
+        &store,
+        &RunOptions {
+            snapshot_store: &args.snapshots,
+            run: &args.run,
+            refresh: args.refresh,
+            concurrency: args.concurrency,
+        },
+    )
+    .await?;
+    for page in &result.pages {
+        println!("{}", serde_json::to_string(page)?);
+    }
+    println!(
+        "{}",
+        serde_json::json!({ "run": result.run, "summary": result.summary })
+    );
     Ok(())
 }
 

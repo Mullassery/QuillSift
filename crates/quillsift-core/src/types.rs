@@ -120,6 +120,35 @@ pub struct LlmProvenance {
     pub model: String,
     /// SHA-256 of the JSON schema as compact JSON with sorted keys, lowercase hex.
     pub schema_sha256: String,
+    /// With an extraction store: the stored result returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_id: Option<String>,
+    /// With an extraction store: when the model produced the result,
+    /// milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extracted_at_ms: Option<u64>,
+    /// `true` when the stored result was returned without calling the model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
+}
+
+impl LlmProvenance {
+    /// The provenance of a model call; the extraction-store fields start
+    /// empty.
+    pub fn new(
+        provider: impl Into<String>,
+        model: impl Into<String>,
+        schema_sha256: String,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            schema_sha256,
+            extraction_id: None,
+            extracted_at_ms: None,
+            reused: false,
+        }
+    }
 }
 
 /// Deterministic, LLM-free metadata extracted from a document.
