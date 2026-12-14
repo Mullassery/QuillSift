@@ -7,6 +7,15 @@ def fetch(
     *,
     format: Literal["markdown", "text", "json"] = "markdown",
     allow_private: bool = False,
+    content: Literal["main", "full"] = "main",
+) -> Union[str, Dict[str, Any]]: ...
+
+def parse_html(
+    html: str,
+    *,
+    base_url: str = "https://quillsift.local/",
+    format: Literal["markdown", "text", "json"] = "markdown",
+    content: Literal["main", "full"] = "main",
 ) -> Union[str, Dict[str, Any]]: ...
 
 def extract(
@@ -22,6 +31,7 @@ def extract(
     temperature: float = 0.0,
     max_input_chars: int = 100000,
     provenance: bool = False,
+    content: Literal["main", "full"] = "main",
 ) -> Dict[str, Any]: ...
 
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.

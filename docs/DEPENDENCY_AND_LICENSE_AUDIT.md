@@ -110,6 +110,8 @@ locked versions; `cargo deny check` passes with the allowlist in
 | scraper | 0.27.0 | HTML parsing | ISC | adopted |
 | ego-tree | 0.11.0 | DOM arena (scraper dependency) | ISC | adopted |
 | htmd | 0.5.6 | HTML→Markdown | Apache-2.0 | adopted |
+| dom_smoothie | 0.20.0 | main-content extraction (Rust port of Mozilla Readability); no `unsafe`, no network | MIT | adopted 2026-12 |
+| dom_query | 0.30.0 | DOM for `dom_smoothie` (html5ever-based) | MIT | adopted (transitive) |
 | url | 2.5.8 | URL handling | MIT OR Apache-2.0 | adopted |
 | http | 1.5.0 | header map | MIT OR Apache-2.0 | adopted |
 | thiserror | 2.0.21 | error enums | MIT OR Apache-2.0 | adopted |

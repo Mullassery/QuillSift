@@ -14,19 +14,27 @@ import quillsift
 
 
 def fetch_url(
-    url: str, format: str = "markdown", allow_private: bool = False
+    url: str,
+    format: str = "markdown",
+    allow_private: bool = False,
+    content: str = "main",
 ) -> Any:
     """Fetch a URL and return markdown, text, or structured JSON."""
-    return quillsift.fetch(url, format=format, allow_private=allow_private)
+    return quillsift.fetch(
+        url, format=format, allow_private=allow_private, content=content
+    )
 
 
 def parse_html_tool(
     html: str,
     base_url: str = "https://quillsift.local/",
     format: str = "markdown",
+    content: str = "main",
 ) -> Any:
     """Parse caller-supplied HTML without network access."""
-    return quillsift.parse_html(html, base_url=base_url, format=format)
+    return quillsift.parse_html(
+        html, base_url=base_url, format=format, content=content
+    )
 
 
 def extract_url(
@@ -38,6 +46,7 @@ def extract_url(
     model: str = "gpt-4o-mini",
     api_key_env: str = "OPENAI_API_KEY",
     allow_private: bool = False,
+    content: str = "main",
 ) -> dict[str, Any]:
     """Fetch a URL and extract schema-validated data with an LLM."""
     schema_arg: dict[str, Any] | str = schema
@@ -51,6 +60,7 @@ def extract_url(
         model=model,
         api_key_env=api_key_env,
         allow_private=allow_private,
+        content=content,
     )
 
 
@@ -83,19 +93,34 @@ def build_server():
 
     @mcp.tool
     def quillsift_fetch(
-        url: str, format: str = "markdown", allow_private: bool = False
+        url: str,
+        format: str = "markdown",
+        allow_private: bool = False,
+        content: str = "main",
     ) -> Any:
-        """Fetch a URL and return clean markdown, text, or JSON."""
-        return fetch_url(url, format=format, allow_private=allow_private)
+        """Fetch a URL and return clean markdown, text, or JSON.
+
+        content="main" (default) returns the main content without navigation,
+        sidebars and banners; content="full" returns the whole page.
+        """
+        return fetch_url(
+            url, format=format, allow_private=allow_private, content=content
+        )
 
     @mcp.tool
     def quillsift_parse_html(
         html: str,
         base_url: str = "https://quillsift.local/",
         format: str = "markdown",
+        content: str = "main",
     ) -> Any:
-        """Parse caller-supplied HTML with no network access."""
-        return parse_html_tool(html, base_url=base_url, format=format)
+        """Parse caller-supplied HTML with no network access.
+
+        content is "main" (default) or "full", as for quillsift_fetch.
+        """
+        return parse_html_tool(
+            html, base_url=base_url, format=format, content=content
+        )
 
     @mcp.tool
     def quillsift_extract(
@@ -106,8 +131,12 @@ def build_server():
         model: str = "gpt-4o-mini",
         api_key_env: str = "OPENAI_API_KEY",
         allow_private: bool = False,
+        content: str = "main",
     ) -> dict[str, Any]:
-        """Extract schema-validated data from a URL using an LLM."""
+        """Extract schema-validated data from a URL using an LLM.
+
+        content is "main" (default) or "full": the part of the page the model sees.
+        """
         return extract_url(
             url,
             schema,
@@ -116,6 +145,7 @@ def build_server():
             model=model,
             api_key_env=api_key_env,
             allow_private=allow_private,
+            content=content,
         )
 
     @mcp.tool

@@ -36,7 +36,8 @@ pub async fn fetch(args: FetchArgs) -> CliResult {
     let document = Fetcher::new(policy(args.allow_private))?
         .fetch(&args.url)
         .await?;
-    let mut extracted = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    let mut extracted = StructuralExtractor::with_scope(args.content.into())
+        .extract(&document.html, &document.url)?;
     extracted.provenance = Some(document.provenance());
     match args.format {
         Format::Markdown => println!("{}", extracted.markdown.trim_end()),
@@ -144,7 +145,8 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
     let extractor = LlmExtractor::new(model, schema, extraction_config)?;
 
     let document = page_http.fetch(&args.url).await?;
-    let content = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    let content = StructuralExtractor::with_scope(args.content.into())
+        .extract(&document.html, &document.url)?;
     let value = extractor.extract(&content.text).await?;
     if args.provenance {
         let mut provenance = document.provenance();

@@ -29,7 +29,7 @@ Legend
 | robots.txt | Only `RobotsNode` | Robots policy enforced by default in the legacy crawler | P1 | Implemented in `quillsift-crawl` (M4a); MudFish is the supported crawler |
 | Crawl delay | None | Configurable polite delay | P1 | Legacy per-origin delay in `quillsift-crawl`; use MudFish for new crawls |
 | Offline HTML→Markdown | `html2text` via `convert_to_md` | `quillsift-html` markdown conversion | P0 | |
-| Main-content extraction | `Html2TextTransformer` | Deterministic readability extraction | P0 | |
+| Main-content extraction | `Html2TextTransformer` | Deterministic readability extraction | P0 | `dom_smoothie` (Readability port), container and whole-page fallbacks; `content="full"` opt-out. Quality not yet benchmarked |
 | Links / images extraction | `ParseNode` regex | DOM-based link/image extraction | P0 | |
 | Title/description/metadata | Not first-class | Deterministic metadata extractor | P0 | QuillSift differentiator |
 | Canonical URL normalization | Basic `urljoin` | RFC-3986 canonicalization + dedup key | P0 | |

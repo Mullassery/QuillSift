@@ -20,6 +20,9 @@ markdown = quillsift.parse_html("<h1>Hello</h1>", base_url="https://example.com/
 markdown = quillsift.fetch("https://example.com")
 data = quillsift.fetch("https://example.com", format="json")
 
+# Main content by default; content="full" keeps the whole page.
+everything = quillsift.fetch("https://example.com", content="full")
+
 schema = {
     "type": "object",
     "required": ["title"],
