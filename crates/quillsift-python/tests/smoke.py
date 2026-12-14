@@ -187,14 +187,24 @@ def main():
         assert "fetched_at_ms" not in result["provenance"], result
         assert "http_status" not in result["provenance"], result
 
-        # An unparsable URL raises RuntimeError here, as it does for fetch and
-        # parse_html today.
-        try:
-            quillsift.extract_html(supplied, SCHEMA, page_url="not a url", model="m")
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("invalid page_url should raise")
+        # Unparsable caller-supplied URLs are invalid input: ValueError everywhere.
+        for name, call in [
+            ("fetch", lambda: quillsift.fetch("not a url")),
+            ("parse_html", lambda: quillsift.parse_html("<p>x</p>", base_url="not a url")),
+            ("extract", lambda: quillsift.extract("not a url", SCHEMA, model="m")),
+            ("extract base_url", lambda: quillsift.extract(
+                base, SCHEMA, provider="ollama", base_url="::not a url", model="m",
+                allow_private=True)),
+            ("extract_html", lambda: quillsift.extract_html(
+                supplied, SCHEMA, page_url="not a url", model="m")),
+            ("crawl", lambda: quillsift.crawl("not a url")),
+        ]:
+            try:
+                call()
+            except ValueError as err:
+                assert "invalid URL" in str(err), (name, err)
+            else:
+                raise AssertionError(f"{name}: invalid URL should raise ValueError")
 
         from quillsift.mcp_server import extract_html_tool
 

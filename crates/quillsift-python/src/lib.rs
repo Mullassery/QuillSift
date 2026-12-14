@@ -390,9 +390,9 @@ fn extract(
 /// `page.provenance.fetched_at_ms` and `page.status_code`).
 ///
 /// # Errors
-/// Raises `ValueError` for invalid schemas or configuration,
-/// `PermissionError` for a blocked LLM endpoint and `RuntimeError` for an
-/// unparsable `page_url`, provider or validation failures.
+/// Raises `ValueError` for invalid schemas, URLs or configuration,
+/// `PermissionError` for a blocked LLM endpoint and `RuntimeError` for
+/// provider or validation failures.
 #[pyfunction]
 #[pyo3(signature = (
     html,

@@ -117,8 +117,10 @@ pub enum ScrapeError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    /// A URL parsing error.
-    #[error(transparent)]
+    /// A caller-supplied URL could not be parsed. Classified as
+    /// [`ErrorKind::Configuration`]: nothing was attempted. (A malformed
+    /// redirect target from a server is [`ScrapeError::UrlNotAllowed`].)
+    #[error("invalid URL: {0}")]
     Url(#[from] url::ParseError),
 }
 
@@ -126,7 +128,7 @@ impl ScrapeError {
     /// Returns the coarse category for this error.
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Config(_) => ErrorKind::Configuration,
+            Self::Config(_) | Self::Url(_) => ErrorKind::Configuration,
             Self::UrlNotAllowed(_)
             | Self::DnsFailure(_)
             | Self::AddressBlocked(_)
@@ -140,7 +142,7 @@ impl ScrapeError {
             Self::Extraction(_) => ErrorKind::Extraction,
             Self::Llm(_) => ErrorKind::Llm,
             Self::Unsupported(_) => ErrorKind::Unsupported,
-            Self::Io(_) | Self::Url(_) => ErrorKind::Io,
+            Self::Io(_) => ErrorKind::Io,
         }
     }
 
@@ -186,6 +188,8 @@ mod tests {
     #[test]
     fn url_errors_convert() {
         let err: ScrapeError = "not a url".parse::<url::Url>().unwrap_err().into();
-        assert_eq!(err.kind(), ErrorKind::Io);
+        assert_eq!(err.kind(), ErrorKind::Configuration);
+        assert!(!err.is_retryable());
+        assert_eq!(err.to_string(), "invalid URL: relative URL without a base");
     }
 }
