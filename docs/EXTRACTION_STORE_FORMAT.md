@@ -95,6 +95,51 @@ time; comparing extraction results builds on it.
 
 Writers must open the database with `PRAGMA secure_delete = ON`.
 
+## Comparing results over time
+
+A reader joins `observations` with `extractions` to get every result used
+for a page (`extraction_history`) or for a MudFish run (`source_ref =
+'mudfish:<run_id>'`, `diff_extractions`). Two results are compared in two
+ways.
+
+**Fields.** The `data` values are compared as JSON:
+- Objects are compared key by key.
+- Arrays of equal length are compared position by position.
+- When an array's length changed, items are matched by value, so inserting
+  one item is one `added` field. The index is the item's position in the side
+  it appears in.
+- Numbers compare by value (`10` equals `10.0`).
+
+Each differing field is reported with its JSON Pointer (RFC 6901) `path`,
+`change` (`added`, `removed` or `changed`), and `before`/`after`.
+
+**Causes.** When the two results are different stored rows, the rows and their
+observations say what differs in how each was produced. Each rule below adds a
+cause when it applies:
+
+| cause | rule |
+|---|---|
+| `page` | `input_sha256` differs and the observations' `content_sha256` differs |
+| `text_extraction` | `input_sha256` differs but `content_sha256` is the same: a different content scope, or QuillSift's HTML-to-text changed |
+| `schema` | `schema_sha256` differs |
+| `model` | `provider`, `model` or `endpoint` differs |
+| `settings` | `temperature` or `max_tokens` differs |
+| `prompt` | none of the above, but `cache_key` differs: the prompt wording (another QuillSift version) or the input limit |
+| `rerun` | none of the above and the same `cache_key`: the request was answered again (`refresh`) |
+
+The same stored row on both sides has no causes. A page change that only
+touches markup leaves the text, and so the request, unchanged; it is answered
+from the store and has no causes.
+
+**Runs.** `diff_extractions` takes the latest observation of each page in
+each run. Pages are matched through the snapshot store: a snapshot's URL after
+redirects, parsed and serialized, is its `page_url`. A page with a result on
+one side only is `added` or `removed`, with the reason the other side has
+none: `not_in_run`, a snapshot skip reason, or `no_result` (the page could
+have been extracted, but extraction failed or the page was purged from the
+extraction store). Comparing a run with no observations, or with results for
+more than one schema hash and no schema given, is an error.
+
 ## Purging a page
 
 An erasure request for a page (`purge_extractions`, CLI `purge-extractions`)

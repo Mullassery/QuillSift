@@ -24,7 +24,8 @@ use quillsift_fetch::Fetcher;
 use quillsift_html::{ContentScope, StructuralExtractor};
 use quillsift_llm::{build_provider, ChatModel, ProviderConfig, ProviderKind};
 use quillsift_store::{
-    extract_cached, extract_run, CacheUse, ExtractionStore, PageRef, RequestIdentity, RunOptions,
+    diff_runs, extract_cached, extract_run, history, schema_sha256, CacheUse, ExtractionStore,
+    PageRef, RequestIdentity, RunDiffOptions, RunOptions,
 };
 
 const MAX_SCHEMA_BYTES: usize = 256 * 1024;
@@ -675,6 +676,106 @@ fn purge_extractions(py: Python<'_>, cache: PathBuf, url: &str) -> PyResult<Py<P
     json_to_py(py, &value)
 }
 
+fn to_py_json(py: Python<'_>, value: &impl serde::Serialize) -> PyResult<Py<PyAny>> {
+    let value = serde_json::to_value(value)
+        .map_err(|err| PyRuntimeError::new_err(format!("failed to encode result: {err}")))?;
+    json_to_py(py, &value)
+}
+
+/// Every stored result for `url` in an extraction store, oldest first, each
+/// compared with the one before.
+///
+/// Each entry has the use (`observed_at_ms`, `reused`, `content_sha256`,
+/// `source_ref`), the result (`extraction_id`, `extracted_at_ms`, `data`)
+/// and how it was produced (`setup`: provider, model, endpoint,
+/// temperature, max_tokens, schema_sha256, extractor). From the second
+/// entry on, `causes` says what differs in how it was produced (`page`,
+/// `text_extraction`, `schema`, `model`, `settings`, `prompt`, `rerun`;
+/// empty for the same stored result) and `fields` lists the differing
+/// fields as JSON Pointers with `before`/`after`. `schema` keeps only
+/// results for that schema.
+///
+/// # Errors
+/// Raises `ValueError` when the store cannot be opened or `schema` is not
+/// JSON.
+#[pyfunction]
+#[pyo3(signature = (cache, url, *, schema = None))]
+fn extraction_history(
+    py: Python<'_>,
+    cache: PathBuf,
+    url: &str,
+    schema: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let schema_sha = schema
+        .map(|s| parse_schema(py, s).map(|v| schema_sha256(&v)))
+        .transpose()?;
+    let entries = py
+        .detach(|| history(&ExtractionStore::open(&cache)?, url, schema_sha.as_deref()))
+        .map_err(to_pyerr)?;
+    to_py_json(py, &entries)
+}
+
+/// Compares the extraction results of two `MudFish` runs page by page.
+///
+/// Both runs must have been extracted into `cache` with `extract_changed`.
+/// `before` and `after` are run ids, unique prefixes, `"latest"` or
+/// `"previous"` (defaults: previous against latest). Returns
+/// `{"before", "after", "summary", "pages"}`. Each page has `url` and
+/// `change`:
+/// - `"changed"`: `fields` (JSON Pointer `path`, `change` added/removed/
+///   changed, `before`, `after`) and `causes`: `page` (the page changed),
+///   `text_extraction` (same HTML, other text: content scope), `schema`,
+///   `model`, `settings`, `prompt`, or `rerun` (`refresh`);
+/// - `"added"` / `"removed"`: a result in one run only, with `reason` the
+///   other run has none (`not_in_run`, `gone`, `unavailable`, `blocked`,
+///   `not_html`, `purged`, `not_observed`, `no_result`);
+/// - `"unchanged"`: only with `include_unchanged=True`.
+///
+/// `summary` counts every page, with `changed_by` per cause. Pass `schema`
+/// when a run was extracted with more than one schema.
+///
+/// # Errors
+/// Raises `ValueError` for an unknown run, a run that was not extracted,
+/// or a directory that is not a store.
+#[pyfunction]
+#[pyo3(signature = (
+    snapshot_store,
+    *,
+    cache,
+    before = "previous",
+    after = "latest",
+    schema = None,
+    include_unchanged = false
+))]
+fn diff_extractions(
+    py: Python<'_>,
+    snapshot_store: PathBuf,
+    cache: PathBuf,
+    before: &str,
+    after: &str,
+    schema: Option<&Bound<'_, PyAny>>,
+    include_unchanged: bool,
+) -> PyResult<Py<PyAny>> {
+    let schema_sha = schema
+        .map(|s| parse_schema(py, s).map(|v| schema_sha256(&v)))
+        .transpose()?;
+    let diff = py
+        .detach(|| {
+            diff_runs(
+                &ExtractionStore::open(&cache)?,
+                &RunDiffOptions {
+                    snapshot_store: &snapshot_store,
+                    before,
+                    after,
+                    schema_sha256: schema_sha.as_deref(),
+                    include_unchanged,
+                },
+            )
+        })
+        .map_err(to_pyerr)?;
+    to_py_json(py, &diff)
+}
+
 /// Legacy bounded crawl; prefer `MudFish` for new crawling and JS rendering.
 ///
 /// Returns a dict with `seeds`, `pages`, `failures` and `truncated` keys. Pages
@@ -736,6 +837,8 @@ fn _quillsift(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_html, m)?)?;
     m.add_function(wrap_pyfunction!(extract_changed, m)?)?;
     m.add_function(wrap_pyfunction!(purge_extractions, m)?)?;
+    m.add_function(wrap_pyfunction!(extraction_history, m)?)?;
+    m.add_function(wrap_pyfunction!(diff_extractions, m)?)?;
     m.add_function(wrap_pyfunction!(crawl, m)?)?;
     Ok(())
 }

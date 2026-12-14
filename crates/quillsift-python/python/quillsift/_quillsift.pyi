@@ -82,6 +82,23 @@ def purge_extractions(
     url: str,
 ) -> Dict[str, Any]: ...
 
+def extraction_history(
+    cache: Union[str, "os.PathLike[str]"],
+    url: str,
+    *,
+    schema: Optional[Union[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]: ...
+
+def diff_extractions(
+    snapshot_store: Union[str, "os.PathLike[str]"],
+    *,
+    cache: Union[str, "os.PathLike[str]"],
+    before: str = "previous",
+    after: str = "latest",
+    schema: Optional[Union[str, Dict[str, Any]]] = None,
+    include_unchanged: bool = False,
+) -> Dict[str, Any]: ...
+
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.
 def crawl(
     url: str,

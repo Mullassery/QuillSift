@@ -32,6 +32,12 @@ pub enum Command {
     /// Delete everything an extraction store holds about pages (erasure
     /// requests). Purged URLs are never stored or reused again.
     PurgeExtractions(PurgeExtractionsArgs),
+    /// Compare two `MudFish` runs' extraction results: which fields changed,
+    /// and whether the page or the extraction setup caused it.
+    DiffExtractions(DiffExtractionsArgs),
+    /// Every stored result for a page, oldest first, each compared with the
+    /// one before. One JSON object per line.
+    ExtractionHistory(ExtractionHistoryArgs),
     /// Legacy bounded crawl; prefer `MudFish` for new crawling and JS rendering.
     Crawl(CrawlArgs),
 }
@@ -203,6 +209,55 @@ pub struct ExtractChangedArgs {
     /// Simultaneous extractions.
     #[arg(long, default_value_t = 4)]
     pub concurrency: usize,
+}
+
+/// Output of `diff-extractions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiffOutput {
+    /// Readable lines.
+    Summary,
+    /// The whole comparison as one JSON object.
+    Json,
+}
+
+/// Arguments for `diff-extractions`.
+#[derive(Debug, Args)]
+pub struct DiffExtractionsArgs {
+    /// `MudFish` snapshot store directory.
+    #[arg(long)]
+    pub snapshots: PathBuf,
+    /// Extraction store directory both runs were extracted into.
+    #[arg(long)]
+    pub cache: PathBuf,
+    /// The earlier run: an id, a unique prefix, `latest` or `previous`.
+    #[arg(default_value = "previous")]
+    pub before: String,
+    /// The later run.
+    #[arg(default_value = "latest")]
+    pub after: String,
+    /// Only results for this JSON Schema file (when a run was extracted
+    /// with several schemas).
+    #[arg(long)]
+    pub schema: Option<PathBuf>,
+    /// List unchanged pages too.
+    #[arg(long)]
+    pub include_unchanged: bool,
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = DiffOutput::Summary)]
+    pub output: DiffOutput,
+}
+
+/// Arguments for `extraction-history`.
+#[derive(Debug, Args)]
+pub struct ExtractionHistoryArgs {
+    /// Extraction store directory.
+    #[arg(long)]
+    pub cache: PathBuf,
+    /// The page URL.
+    pub url: String,
+    /// Only results for this JSON Schema file.
+    #[arg(long)]
+    pub schema: Option<PathBuf>,
 }
 
 /// Arguments for `purge-extractions`.
@@ -425,6 +480,62 @@ mod tests {
             .is_err(),
             "--cache is required"
         );
+    }
+
+    #[test]
+    fn parses_diff_extractions_and_history() {
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "diff-extractions",
+            "--snapshots",
+            "s",
+            "--cache",
+            "c",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::DiffExtractions(args) => {
+                assert_eq!(
+                    (args.before.as_str(), args.after.as_str()),
+                    ("previous", "latest")
+                );
+                assert_eq!(args.output, DiffOutput::Summary);
+                assert!(!args.include_unchanged && args.schema.is_none());
+            }
+            _ => panic!("expected diff-extractions"),
+        }
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "diff-extractions",
+            "--snapshots",
+            "s",
+            "--cache",
+            "c",
+            "r1",
+            "r2",
+            "--output",
+            "json",
+            "--schema",
+            "x.json",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::DiffExtractions(args) => {
+                assert_eq!((args.before.as_str(), args.after.as_str()), ("r1", "r2"));
+                assert_eq!(args.output, DiffOutput::Json);
+                assert_eq!(args.schema, Some(PathBuf::from("x.json")));
+            }
+            _ => panic!("expected diff-extractions"),
+        }
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "extraction-history",
+            "--cache",
+            "c",
+            "https://e.com",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Command::ExtractionHistory(a) if a.url == "https://e.com"));
     }
 
     #[test]
