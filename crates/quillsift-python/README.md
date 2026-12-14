@@ -51,12 +51,16 @@ work should use [MudFish](https://pypi.org/project/mudfish/). `extract` supports
 `provider="openai"`
 (`OpenAI`-compatible `/chat/completions`) and `provider="ollama"` (`/api/chat`);
 output must parse as JSON and validate against the schema, with bounded repair.
+`extract_html(html, schema, page_url=..., model=...)` does the same for HTML you
+already have (for example `page.html` from a MudFish crawl with
+`include_html=True`) and fetches nothing.
 
 Provenance: `fetch(..., format="json")` and crawled pages include a
 `provenance` dict (`source_url`, `fetched_at_ms`, `http_status`,
 `content_sha256`, `extractor`). `extract(..., provenance=True)` returns
 `{"data": ..., "provenance": ...}` with the provider, model and schema hash
-added under `llm`.
+added under `llm`. For `extract_html`, `fetched_at_ms` and `http_status` appear
+only when you pass them.
 
 Security defaults: private/loopback destinations are refused unless
 `allow_private=True` (needed for a local Ollama endpoint), redirects and

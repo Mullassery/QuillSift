@@ -64,6 +64,32 @@ def extract_url(
     )
 
 
+def extract_html_tool(
+    html: str,
+    schema: dict[str, Any],
+    page_url: str,
+    *,
+    provider: str = "openai",
+    base_url: str | None = None,
+    model: str = "gpt-4o-mini",
+    api_key_env: str = "OPENAI_API_KEY",
+    allow_private: bool = False,
+    content: str = "main",
+) -> dict[str, Any]:
+    """Extract schema-validated data from caller-supplied HTML with an LLM."""
+    return quillsift.extract_html(
+        html,
+        schema,
+        page_url=page_url,
+        provider=provider,
+        base_url=base_url,
+        model=model,
+        api_key_env=api_key_env,
+        allow_private=allow_private,
+        content=content,
+    )
+
+
 def crawl_site(
     url: str,
     max_depth: int = 1,
@@ -140,6 +166,35 @@ def build_server():
         return extract_url(
             url,
             schema,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            api_key_env=api_key_env,
+            allow_private=allow_private,
+            content=content,
+        )
+
+    @mcp.tool
+    def quillsift_extract_html(
+        html: str,
+        schema: dict[str, Any],
+        page_url: str,
+        provider: str = "openai",
+        base_url: str | None = None,
+        model: str = "gpt-4o-mini",
+        api_key_env: str = "OPENAI_API_KEY",
+        allow_private: bool = False,
+        content: str = "main",
+    ) -> dict[str, Any]:
+        """Extract schema-validated data from HTML you already have, using an LLM.
+
+        No page is fetched. page_url is the page's address: it resolves
+        relative links. base_url is the LLM endpoint, as for quillsift_extract.
+        """
+        return extract_html_tool(
+            html,
+            schema,
+            page_url,
             provider=provider,
             base_url=base_url,
             model=model,

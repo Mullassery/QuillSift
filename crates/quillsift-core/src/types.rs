@@ -51,11 +51,12 @@ impl Document {
     pub fn provenance(&self) -> Provenance {
         Provenance {
             source_url: self.url.clone(),
-            fetched_at_ms: self
-                .fetched_at
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            http_status: self.status,
+            fetched_at_ms: Some(
+                self.fetched_at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            ),
+            http_status: Some(self.status),
             content_sha256: sha256_hex(self.html.as_bytes()),
             extractor: EXTRACTOR.to_owned(),
             llm: None,
@@ -66,19 +67,48 @@ impl Document {
 /// Where extracted content came from, so downstream systems can trace it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
-    /// The final URL after redirects.
+    /// The final URL after redirects, or the page URL the caller gave for
+    /// HTML it supplied.
     pub source_url: Url,
-    /// Fetch time, milliseconds since the Unix epoch.
-    pub fetched_at_ms: u64,
-    /// The HTTP status code of the fetch.
-    pub http_status: u16,
-    /// SHA-256 of the fetched body, lowercase hex.
+    /// Fetch time, milliseconds since the Unix epoch. Absent for
+    /// caller-supplied HTML unless the caller passed it (for example from
+    /// the crawler that fetched the page).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_ms: Option<u64>,
+    /// The HTTP status code of the fetch. Absent for caller-supplied HTML
+    /// unless the caller passed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// SHA-256 of the fetched body (or of the caller-supplied HTML),
+    /// lowercase hex.
     pub content_sha256: String,
     /// The extractor and its version, e.g. `quillsift/0.4.0`.
     pub extractor: String,
     /// Set when an LLM produced the output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmProvenance>,
+}
+
+impl Provenance {
+    /// Provenance for HTML that `QuillSift` did not fetch: the caller supplied
+    /// it, along with the page URL and, when known, when and with what status
+    /// it was fetched. `content_sha256` hashes `html` as given, so for pages
+    /// fetched over plain HTTP it matches a crawler's hash of the same body.
+    pub fn for_supplied_html(
+        source_url: Url,
+        html: &str,
+        fetched_at_ms: Option<u64>,
+        http_status: Option<u16>,
+    ) -> Self {
+        Self {
+            source_url,
+            fetched_at_ms,
+            http_status,
+            content_sha256: sha256_hex(html.as_bytes()),
+            extractor: EXTRACTOR.to_owned(),
+            llm: None,
+        }
+    }
 }
 
 /// The model call behind an LLM extraction.
@@ -145,11 +175,30 @@ mod tests {
             p.content_sha256,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        assert_eq!(p.http_status, 200);
-        assert!(p.fetched_at_ms > 0);
+        assert_eq!(p.http_status, Some(200));
+        assert!(p.fetched_at_ms.is_some_and(|ms| ms > 0));
         assert!(p.extractor.starts_with("quillsift/"));
         let json = serde_json::to_value(&p).unwrap();
         assert!(json.get("llm").is_none());
+    }
+
+    #[test]
+    fn supplied_html_provenance_omits_unknown_fetch_fields() {
+        let url = Url::parse("https://example.com/page").unwrap();
+        let p = Provenance::for_supplied_html(url.clone(), "abc", None, None);
+        assert_eq!(p.source_url, url);
+        assert_eq!(
+            p.content_sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let json = serde_json::to_value(&p).unwrap();
+        assert!(json.get("fetched_at_ms").is_none());
+        assert!(json.get("http_status").is_none());
+
+        let p = Provenance::for_supplied_html(url, "abc", Some(1_700_000_000_000), Some(200));
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["fetched_at_ms"], 1_700_000_000_000_u64);
+        assert_eq!(json["http_status"], 200);
     }
 
     #[test]

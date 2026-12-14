@@ -117,8 +117,12 @@ pub enum Provider {
 /// Arguments for `extract`.
 #[derive(Debug, Args)]
 pub struct ExtractArgs {
-    /// URL to fetch.
+    /// URL to fetch; with `--html-file`, the page's URL (not fetched).
     pub url: Url,
+    /// Extract from this HTML file instead of fetching the URL, e.g. a page
+    /// saved by a crawler. Capped at the same size as a fetched page.
+    #[arg(long)]
+    pub html_file: Option<PathBuf>,
     /// Path to a JSON Schema file (at most 256 KiB).
     #[arg(long)]
     pub schema: PathBuf,
@@ -260,6 +264,30 @@ mod tests {
                 assert_eq!(args.max_attempts, 5);
                 assert!(args.allow_private);
                 assert_eq!(args.temperature, Some(0.2));
+                assert!(args.html_file.is_none());
+            }
+            Command::Fetch(_) | Command::Crawl(_) => panic!("expected extract"),
+        }
+    }
+
+    #[test]
+    fn parses_extract_from_html_file() {
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "extract",
+            "https://example.com/page",
+            "--html-file",
+            "page.html",
+            "--schema",
+            "schema.json",
+            "--model",
+            "m",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Extract(args) => {
+                assert_eq!(args.html_file, Some(PathBuf::from("page.html")));
+                assert_eq!(args.url.as_str(), "https://example.com/page");
             }
             Command::Fetch(_) | Command::Crawl(_) => panic!("expected extract"),
         }

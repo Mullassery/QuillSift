@@ -120,8 +120,8 @@ pip install "quillsift[mcp]"
 quillsift-mcp
 ```
 
-Tools: `quillsift_fetch`, `quillsift_parse_html`, `quillsift_extract`, and
-`quillsift_crawl`. They call the same guarded bindings as the library, so SSRF
+Tools: `quillsift_fetch`, `quillsift_parse_html`, `quillsift_extract`,
+`quillsift_extract_html` and `quillsift_crawl`. They call the same guarded bindings as the library, so SSRF
 policy and schema validation are unchanged.
 
 ### Bounded crawl (legacy)
@@ -211,6 +211,26 @@ result = quillsift.extract(
 )
 ```
 
+Already have the page, for example from a MudFish crawl with
+`include_html=True`? `extract_html` runs the same extraction on that HTML and
+fetches nothing. `page_url` is the page's address; `base_url` is still the
+LLM endpoint:
+
+```python
+for page in mudfish.crawl("https://example.com", depth=1, include_html=True):
+    if page.html is None:
+        continue
+    result = quillsift.extract_html(
+        page.html,
+        schema,
+        page_url=page.final_url,
+        model="gpt-4o-mini",
+        provenance=True,
+        fetched_at_ms=page.provenance.fetched_at_ms,  # optional: carry the
+        http_status=page.status_code,                 # crawler's fetch facts
+    )
+```
+
 ### CLI
 
 ```bash
@@ -229,6 +249,10 @@ OPENAI_API_KEY=... quillsift extract https://example.com \
 quillsift extract http://localhost:8080/ \
   --provider ollama --base-url http://localhost:11434 \
   --model llama3 --schema schema.json --allow-private
+
+# Extract from a saved page instead of fetching it; the URL is the page's address.
+OPENAI_API_KEY=... quillsift extract https://example.com/page \
+  --html-file page.html --schema schema.json --model gpt-4o-mini
 ```
 
 Extraction receives the deterministic visible text, not raw HTML. The output must
@@ -261,6 +285,10 @@ model input can be traced back to its page.
 - `extract(..., provenance=True)` (CLI: `extract --provenance`) returns
   `{"data": ..., "provenance": ...}`; its provenance adds `llm` with the
   `provider`, `model` and `schema_sha256` (compact JSON, sorted keys).
+- `extract_html(..., provenance=True)` (CLI: `extract --html-file`) records
+  `page_url` as `source_url` and hashes the HTML as given. `fetched_at_ms` and
+  `http_status` appear only when you pass them; QuillSift did not fetch the page.
+  For a MudFish page fetched over plain HTTP, `content_sha256` matches MudFish's.
 - `parse_html` output has no provenance: QuillSift did not fetch that HTML.
 
 Provenance records facts about the fetch. It does not check the site's terms

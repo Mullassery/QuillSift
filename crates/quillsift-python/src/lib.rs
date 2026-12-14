@@ -15,7 +15,7 @@ use url::Url;
 
 use quillsift_core::{
     sha256_hex, CrawlPolicy, ErrorKind, Extracted, Extractor, FetchPolicy, LlmProvenance,
-    ScrapeError,
+    Provenance, ScrapeError,
 };
 use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
@@ -187,8 +187,21 @@ fn fetch(
     }
 }
 
+/// Where the page to extract from comes from.
+enum PageSource {
+    /// Fetch this URL through the guarded client.
+    Fetch(Url),
+    /// HTML the caller already has (e.g. from a `MudFish` crawl).
+    Html {
+        html: String,
+        page_url: Url,
+        fetched_at_ms: Option<u64>,
+        http_status: Option<u16>,
+    },
+}
+
 struct ExtractSpec {
-    url: Url,
+    source: PageSource,
     schema: Value,
     provider: String,
     base_url: Option<String>,
@@ -243,7 +256,6 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
         model: spec.model.clone(),
         schema_sha256: sha256_hex(spec.schema.to_string().as_bytes()),
     };
-    let page_http = Fetcher::new(policy(spec.allow_private))?;
     let llm_http = Fetcher::new(llm_policy)?;
     let model = build_provider(
         llm_http,
@@ -264,13 +276,32 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
         },
     )?;
 
-    let document = page_http.fetch(&spec.url).await?;
-    let content = spec.extractor.extract(&document.html, &document.url)?;
+    // The schema, provider and model are validated above, before any page is
+    // fetched or parsed.
+    let (content, mut provenance) = match spec.source {
+        PageSource::Fetch(url) => {
+            let document = Fetcher::new(policy(spec.allow_private))?
+                .fetch(&url)
+                .await?;
+            let content = spec.extractor.extract(&document.html, &document.url)?;
+            (content, document.provenance())
+        }
+        PageSource::Html {
+            html,
+            page_url,
+            fetched_at_ms,
+            http_status,
+        } => {
+            let content = spec.extractor.extract(&html, &page_url)?;
+            let provenance =
+                Provenance::for_supplied_html(page_url, &html, fetched_at_ms, http_status);
+            (content, provenance)
+        }
+    };
     let value = extractor.extract(&content.text).await?;
     if !spec.provenance {
         return Ok(value);
     }
-    let mut provenance = document.provenance();
     provenance.llm = Some(llm);
     let provenance = serde_json::to_value(provenance)
         .map_err(|err| ScrapeError::Config(format!("failed to encode provenance: {err}")))?;
@@ -325,7 +356,88 @@ fn extract(
     content: &str,
 ) -> PyResult<Py<PyAny>> {
     let spec = ExtractSpec {
-        url: Url::parse(url).map_err(|err| to_pyerr(err.into()))?,
+        source: PageSource::Fetch(Url::parse(url).map_err(|err| to_pyerr(err.into()))?),
+        schema: parse_schema(py, schema)?,
+        provider: provider.to_owned(),
+        base_url: base_url.map(str::to_owned),
+        model: model.to_owned(),
+        api_key_env: api_key_env.to_owned(),
+        allow_private,
+        max_attempts,
+        temperature,
+        max_input_chars,
+        provenance,
+        extractor: extractor(content)?,
+    };
+    let value = py
+        .detach(|| runtime().block_on(run_extract(spec)))
+        .map_err(to_pyerr)?;
+    json_to_py(py, &value)
+}
+
+/// Extracts schema-validated JSON with an LLM from HTML the caller already
+/// has, with no page fetch.
+///
+/// Use it for pages crawled by `MudFish` with `include_html=True`: pass
+/// `page.html` and `page_url=page.final_url`. `page_url` resolves relative
+/// links and becomes the provenance `source_url`. Every other option is the
+/// same as for `extract`; `base_url` is still the LLM endpoint, and
+/// `allow_private` applies only to it, since no page is fetched.
+///
+/// With `provenance=True` the result is `{"data": ..., "provenance": ...}`.
+/// `content_sha256` hashes `html` as given; `fetched_at_ms` and
+/// `http_status` appear only when passed (for a `MudFish` page:
+/// `page.provenance.fetched_at_ms` and `page.status_code`).
+///
+/// # Errors
+/// Raises `ValueError` for invalid schemas or configuration,
+/// `PermissionError` for a blocked LLM endpoint and `RuntimeError` for an
+/// unparsable `page_url`, provider or validation failures.
+#[pyfunction]
+#[pyo3(signature = (
+    html,
+    schema,
+    *,
+    page_url,
+    provider = "openai",
+    base_url = None,
+    model,
+    api_key_env = "OPENAI_API_KEY",
+    allow_private = false,
+    max_attempts = 3,
+    temperature = 0.0,
+    max_input_chars = 100_000,
+    provenance = false,
+    content = "main",
+    fetched_at_ms = None,
+    http_status = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn extract_html(
+    py: Python<'_>,
+    html: String,
+    schema: &Bound<'_, PyAny>,
+    page_url: &str,
+    provider: &str,
+    base_url: Option<&str>,
+    model: &str,
+    api_key_env: &str,
+    allow_private: bool,
+    max_attempts: u32,
+    temperature: f32,
+    max_input_chars: usize,
+    provenance: bool,
+    content: &str,
+    fetched_at_ms: Option<u64>,
+    http_status: Option<u16>,
+) -> PyResult<Py<PyAny>> {
+    let spec = ExtractSpec {
+        source: PageSource::Html {
+            html,
+            page_url: Url::parse(page_url).map_err(|err| to_pyerr(err.into()))?,
+            fetched_at_ms,
+            http_status,
+        },
         schema: parse_schema(py, schema)?,
         provider: provider.to_owned(),
         base_url: base_url.map(str::to_owned),
@@ -402,6 +514,7 @@ fn _quillsift(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fetch, m)?)?;
     m.add_function(wrap_pyfunction!(parse_html, m)?)?;
     m.add_function(wrap_pyfunction!(extract, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_html, m)?)?;
     m.add_function(wrap_pyfunction!(crawl, m)?)?;
     Ok(())
 }
