@@ -55,12 +55,24 @@ output must parse as JSON and validate against the schema, with bounded repair.
 already have (for example `page.html` from a MudFish crawl with
 `include_html=True`) and fetches nothing.
 
+Re-extract only what changed: pass `cache="./extractions"` to `extract` or
+`extract_html` and a result is reused whenever the model would receive the
+same request (page text, schema, model, endpoint, settings). With a MudFish
+snapshot store, `extract_changed("./snaps", schema, cache="./extractions",
+model=...)` extracts every page of the latest crawl and calls the model only
+for pages whose input changed; each page comes back `extracted`, `reused`,
+`failed` or `skipped` (with a reason such as `gone`). `refresh=True` asks the
+model anyway. `purge_extractions(cache, url)` erases a page from the store
+(nothing is kept for it afterwards), and pages purged in MudFish are erased
+by the next `extract_changed`.
+
 Provenance: `fetch(..., format="json")` and crawled pages include a
 `provenance` dict (`source_url`, `fetched_at_ms`, `http_status`,
 `content_sha256`, `extractor`). `extract(..., provenance=True)` returns
 `{"data": ..., "provenance": ...}` with the provider, model and schema hash
 added under `llm`. For `extract_html`, `fetched_at_ms` and `http_status` appear
-only when you pass them.
+only when you pass them. With `cache=`, `llm` also carries `extraction_id`,
+`extracted_at_ms` and `reused`.
 
 Security defaults: private/loopback destinations are refused unless
 `allow_private=True` (needed for a local Ollama endpoint), redirects and

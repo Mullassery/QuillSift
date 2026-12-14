@@ -18,6 +18,8 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Command::Fetch(args) => commands::fetch(args).await,
         Command::Extract(args) => commands::extract(args).await,
+        Command::ExtractChanged(args) => commands::extract_changed(args).await,
+        Command::PurgeExtractions(args) => commands::purge_extractions(&args),
         Command::Crawl(args) => commands::crawl(args).await,
     };
     match result {

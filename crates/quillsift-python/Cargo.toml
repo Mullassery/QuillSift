@@ -20,6 +20,7 @@ quillsift-extract.workspace = true
 quillsift-fetch.workspace = true
 quillsift-html.workspace = true
 quillsift-llm.workspace = true
+quillsift-store.workspace = true
 http.workspace = true
 pyo3.workspace = true
 serde_json.workspace = true

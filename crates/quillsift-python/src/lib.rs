@@ -4,6 +4,7 @@
 //! while doing network I/O. All fetching goes through the same SSRF-guarded
 //! client and schema-validated extractor as the CLI.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -21,7 +22,10 @@ use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
 use quillsift_html::{ContentScope, StructuralExtractor};
-use quillsift_llm::{build_provider, ProviderConfig, ProviderKind};
+use quillsift_llm::{build_provider, ChatModel, ProviderConfig, ProviderKind};
+use quillsift_store::{
+    extract_cached, extract_run, CacheUse, ExtractionStore, PageRef, RequestIdentity, RunOptions,
+};
 
 const MAX_SCHEMA_BYTES: usize = 256 * 1024;
 
@@ -200,8 +204,8 @@ enum PageSource {
     },
 }
 
-struct ExtractSpec {
-    source: PageSource,
+/// The model side of an extraction, shared by every page.
+struct LlmSpec {
     schema: Value,
     provider: String,
     base_url: Option<String>,
@@ -211,11 +215,16 @@ struct ExtractSpec {
     max_attempts: u32,
     temperature: f32,
     max_input_chars: usize,
-    provenance: bool,
-    extractor: StructuralExtractor,
 }
 
-async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
+/// A ready extractor, with what identifies its requests in a store.
+struct Llm {
+    extractor: LlmExtractor<Box<dyn ChatModel>>,
+    identity: RequestIdentity,
+    provenance: LlmProvenance,
+}
+
+fn build_llm(spec: LlmSpec) -> Result<Llm, ScrapeError> {
     let kind = match spec.provider.as_str() {
         "openai" => ProviderKind::OpenAiCompatible,
         "ollama" => ProviderKind::Ollama,
@@ -251,14 +260,14 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
         ProviderKind::Ollama => "http://localhost:11434".to_owned(),
     });
 
-    let llm = LlmProvenance {
-        provider: spec.provider.clone(),
-        model: spec.model.clone(),
-        schema_sha256: sha256_hex(spec.schema.to_string().as_bytes()),
-    };
-    let llm_http = Fetcher::new(llm_policy)?;
+    let provenance = LlmProvenance::new(
+        spec.provider.clone(),
+        spec.model.clone(),
+        sha256_hex(spec.schema.to_string().as_bytes()),
+    );
+    let identity = RequestIdentity::new(&spec.provider, &spec.model, &base_url);
     let model = build_provider(
-        llm_http,
+        Fetcher::new(llm_policy)?,
         &ProviderConfig {
             kind,
             base_url,
@@ -275,14 +284,37 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
             max_tokens: None,
         },
     )?;
+    Ok(Llm {
+        extractor,
+        identity,
+        provenance,
+    })
+}
 
-    // The schema, provider and model are validated above, before any page is
+struct ExtractSpec {
+    source: PageSource,
+    llm: LlmSpec,
+    provenance: bool,
+    extractor: StructuralExtractor,
+    cache: Option<PathBuf>,
+    refresh: bool,
+}
+
+async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
+    // `allow_private` covers the page fetch as well as the LLM endpoint.
+    let allow_private = spec.llm.allow_private;
+    // The schema, provider and model are validated here, before any page is
     // fetched or parsed.
+    let Llm {
+        extractor,
+        identity,
+        provenance: mut llm,
+    } = build_llm(spec.llm)?;
+    let store = spec.cache.map(ExtractionStore::open).transpose()?;
+
     let (content, mut provenance) = match spec.source {
         PageSource::Fetch(url) => {
-            let document = Fetcher::new(policy(spec.allow_private))?
-                .fetch(&url)
-                .await?;
+            let document = Fetcher::new(policy(allow_private))?.fetch(&url).await?;
             let content = spec.extractor.extract(&document.html, &document.url)?;
             (content, document.provenance())
         }
@@ -298,7 +330,23 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
             (content, provenance)
         }
     };
-    let value = extractor.extract(&content.text).await?;
+    let cache = store.as_ref().map(|store| CacheUse {
+        store,
+        refresh: spec.refresh,
+        source_ref: None,
+    });
+    let value = extract_cached(
+        &extractor,
+        &identity,
+        &mut llm,
+        &content.text,
+        &PageRef {
+            url: &provenance.source_url,
+            content_sha256: &provenance.content_sha256,
+        },
+        cache.as_ref(),
+    )
+    .await?;
     if !spec.provenance {
         return Ok(value);
     }
@@ -319,6 +367,13 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
 /// schema hash. The model sees the page's `content`: `"main"` (default) or
 /// `"full"`, as for `parse_html`.
 ///
+/// With `cache` (an extraction store directory, created if needed), a result
+/// is reused when the model would receive exactly the same request (same
+/// page text, schema, model, endpoint and settings), and every new result is
+/// stored. `refresh=True` asks the model anyway and stores the new result.
+/// Provenance then adds `extraction_id`, `extracted_at_ms` and `reused` under
+/// `llm`.
+///
 /// # Errors
 /// Raises `ValueError` for invalid schemas/configuration, `PermissionError`
 /// for blocked destinations and `RuntimeError` for fetch, provider or
@@ -337,7 +392,9 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
     temperature = 0.0,
     max_input_chars = 100_000,
     provenance = false,
-    content = "main"
+    content = "main",
+    cache = None,
+    refresh = false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn extract(
@@ -354,20 +411,26 @@ fn extract(
     max_input_chars: usize,
     provenance: bool,
     content: &str,
+    cache: Option<PathBuf>,
+    refresh: bool,
 ) -> PyResult<Py<PyAny>> {
     let spec = ExtractSpec {
         source: PageSource::Fetch(Url::parse(url).map_err(|err| to_pyerr(err.into()))?),
-        schema: parse_schema(py, schema)?,
-        provider: provider.to_owned(),
-        base_url: base_url.map(str::to_owned),
-        model: model.to_owned(),
-        api_key_env: api_key_env.to_owned(),
-        allow_private,
-        max_attempts,
-        temperature,
-        max_input_chars,
+        llm: LlmSpec {
+            schema: parse_schema(py, schema)?,
+            provider: provider.to_owned(),
+            base_url: base_url.map(str::to_owned),
+            model: model.to_owned(),
+            api_key_env: api_key_env.to_owned(),
+            allow_private,
+            max_attempts,
+            temperature,
+            max_input_chars,
+        },
         provenance,
         extractor: extractor(content)?,
+        cache,
+        refresh,
     };
     let value = py
         .detach(|| runtime().block_on(run_extract(spec)))
@@ -387,7 +450,8 @@ fn extract(
 /// With `provenance=True` the result is `{"data": ..., "provenance": ...}`.
 /// `content_sha256` hashes `html` as given; `fetched_at_ms` and
 /// `http_status` appear only when passed (for a `MudFish` page:
-/// `page.provenance.fetched_at_ms` and `page.status_code`).
+/// `page.provenance.fetched_at_ms` and `page.status_code`). `cache` and
+/// `refresh` work as for `extract`.
 ///
 /// # Errors
 /// Raises `ValueError` for invalid schemas, URLs or configuration,
@@ -410,7 +474,9 @@ fn extract(
     provenance = false,
     content = "main",
     fetched_at_ms = None,
-    http_status = None
+    http_status = None,
+    cache = None,
+    refresh = false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn extract_html(
@@ -430,6 +496,8 @@ fn extract_html(
     content: &str,
     fetched_at_ms: Option<u64>,
     http_status: Option<u16>,
+    cache: Option<PathBuf>,
+    refresh: bool,
 ) -> PyResult<Py<PyAny>> {
     let spec = ExtractSpec {
         source: PageSource::Html {
@@ -438,21 +506,172 @@ fn extract_html(
             fetched_at_ms,
             http_status,
         },
-        schema: parse_schema(py, schema)?,
-        provider: provider.to_owned(),
-        base_url: base_url.map(str::to_owned),
-        model: model.to_owned(),
-        api_key_env: api_key_env.to_owned(),
-        allow_private,
-        max_attempts,
-        temperature,
-        max_input_chars,
+        llm: LlmSpec {
+            schema: parse_schema(py, schema)?,
+            provider: provider.to_owned(),
+            base_url: base_url.map(str::to_owned),
+            model: model.to_owned(),
+            api_key_env: api_key_env.to_owned(),
+            allow_private,
+            max_attempts,
+            temperature,
+            max_input_chars,
+        },
         provenance,
         extractor: extractor(content)?,
+        cache,
+        refresh,
     };
     let value = py
         .detach(|| runtime().block_on(run_extract(spec)))
         .map_err(to_pyerr)?;
+    json_to_py(py, &value)
+}
+
+struct ChangedSpec {
+    snapshot_store: PathBuf,
+    run: String,
+    cache: PathBuf,
+    refresh: bool,
+    concurrency: usize,
+    llm: LlmSpec,
+    extractor: StructuralExtractor,
+}
+
+async fn run_extract_changed(spec: ChangedSpec) -> Result<Value, ScrapeError> {
+    let Llm {
+        extractor,
+        identity,
+        provenance: llm,
+    } = build_llm(spec.llm)?;
+    let store = ExtractionStore::open(&spec.cache)?;
+    let result = extract_run(
+        &extractor,
+        &identity,
+        &llm,
+        &spec.extractor,
+        &store,
+        &RunOptions {
+            snapshot_store: &spec.snapshot_store,
+            run: &spec.run,
+            refresh: spec.refresh,
+            concurrency: spec.concurrency,
+        },
+    )
+    .await?;
+    serde_json::to_value(result)
+        .map_err(|err| ScrapeError::Config(format!("failed to encode result: {err}")))
+}
+
+/// Extracts schema-validated JSON from every HTML page of a `MudFish`
+/// snapshot run, calling the model only for pages whose input changed.
+///
+/// `snapshot_store` is a directory written by `mudfish.crawl(...,
+/// snapshot_store=...)`; `run` is a run id, a unique prefix of one,
+/// `"latest"` (default) or `"previous"`. Pages are read from the snapshot
+/// store, never fetched. `cache` is the extraction store: a page whose model
+/// request matches a stored one (same text, schema, model, endpoint and
+/// settings) gets the stored result. LLM options are as for `extract`;
+/// `concurrency` bounds simultaneous model calls.
+///
+/// Returns `{"run": ..., "summary": ..., "pages": [...]}`. Each page has
+/// `url` and `status`: `"extracted"` (the model was called) or `"reused"`,
+/// both with `data` and `provenance`; `"failed"` with `error`; or
+/// `"skipped"` with `reason` (`gone`, `unavailable`, `blocked`, `not_html`,
+/// `purged` or `not_observed`). A skipped page's earlier results are no
+/// longer current.
+///
+/// Erasure carries over: every page purged from the snapshot store (in any
+/// run) is first purged from the extraction store, as by
+/// `purge_extractions`. `purged` lists what this call deleted.
+///
+/// # Errors
+/// Raises `ValueError` for invalid schemas or configuration, a directory
+/// that is not a snapshot store, or an unknown run; per-page failures are
+/// reported in the result instead.
+#[pyfunction]
+#[pyo3(signature = (
+    snapshot_store,
+    schema,
+    *,
+    cache,
+    run = "latest",
+    provider = "openai",
+    base_url = None,
+    model,
+    api_key_env = "OPENAI_API_KEY",
+    allow_private = false,
+    max_attempts = 3,
+    temperature = 0.0,
+    max_input_chars = 100_000,
+    content = "main",
+    refresh = false,
+    concurrency = 4
+))]
+#[allow(clippy::too_many_arguments)]
+fn extract_changed(
+    py: Python<'_>,
+    snapshot_store: PathBuf,
+    schema: &Bound<'_, PyAny>,
+    cache: PathBuf,
+    run: &str,
+    provider: &str,
+    base_url: Option<&str>,
+    model: &str,
+    api_key_env: &str,
+    allow_private: bool,
+    max_attempts: u32,
+    temperature: f32,
+    max_input_chars: usize,
+    content: &str,
+    refresh: bool,
+    concurrency: usize,
+) -> PyResult<Py<PyAny>> {
+    let spec = ChangedSpec {
+        snapshot_store,
+        run: run.to_owned(),
+        cache,
+        refresh,
+        concurrency,
+        llm: LlmSpec {
+            schema: parse_schema(py, schema)?,
+            provider: provider.to_owned(),
+            base_url: base_url.map(str::to_owned),
+            model: model.to_owned(),
+            api_key_env: api_key_env.to_owned(),
+            allow_private,
+            max_attempts,
+            temperature,
+            max_input_chars,
+        },
+        extractor: extractor(content)?,
+    };
+    let value = py
+        .detach(|| runtime().block_on(run_extract_changed(spec)))
+        .map_err(to_pyerr)?;
+    json_to_py(py, &value)
+}
+
+/// Deletes everything an extraction store holds about `url` (an erasure
+/// request): its observations, and every result extracted from its text
+/// unless another page with identical text still uses it. The URL is kept
+/// as a tombstone: later `extract`/`extract_html`/`extract_changed` calls
+/// with this `cache` still extract the page but store and reuse nothing
+/// for it. Deleted rows are overwritten on disk.
+///
+/// Returns `{"page_url", "observations_deleted", "extractions_deleted",
+/// "extractions_shared", "wal_checkpointed"}`. `wal_checkpointed` is false
+/// when another process had the store open; the next purge completes it.
+///
+/// # Errors
+/// Raises `ValueError` when the store cannot be opened.
+#[pyfunction]
+fn purge_extractions(py: Python<'_>, cache: PathBuf, url: &str) -> PyResult<Py<PyAny>> {
+    let report = py
+        .detach(|| ExtractionStore::open(&cache)?.purge_page(url))
+        .map_err(to_pyerr)?;
+    let value = serde_json::to_value(&report)
+        .map_err(|err| PyRuntimeError::new_err(format!("failed to encode result: {err}")))?;
     json_to_py(py, &value)
 }
 
@@ -515,6 +734,8 @@ fn _quillsift(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_html, m)?)?;
     m.add_function(wrap_pyfunction!(extract, m)?)?;
     m.add_function(wrap_pyfunction!(extract_html, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_changed, m)?)?;
+    m.add_function(wrap_pyfunction!(purge_extractions, m)?)?;
     m.add_function(wrap_pyfunction!(crawl, m)?)?;
     Ok(())
 }
