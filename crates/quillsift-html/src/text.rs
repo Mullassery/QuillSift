@@ -103,10 +103,10 @@ pub fn page_text(doc: &Html) -> String {
     let Ok(selector) = Selector::parse("body") else {
         return String::new();
     };
-    doc.select(&selector)
-        .next()
-        .map(|body| element_text(&body))
-        .unwrap_or_default()
+    match doc.select(&selector).next() {
+        Some(body) => element_text(&body),
+        None => String::new(),
+    }
 }
 
 /// Extracts the main text of a document using a deterministic container
