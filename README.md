@@ -178,8 +178,9 @@ crawl stays under MudFish's robots.txt and politeness rules. MudFish's
 provenance of its own, because QuillSift did not fetch it.
 `include_html` needs a MudFish release newer than 0.2.7.
 
-`extract` still takes a URL and fetches it itself. QuillSift does not execute
-JavaScript.
+For schema-validated LLM extraction from these pages, use
+`quillsift.extract_html(page.html, schema, page_url=page.final_url, ...)`,
+which also fetches nothing. QuillSift does not execute JavaScript.
 
 ### Structured extraction with a JSON Schema
 
