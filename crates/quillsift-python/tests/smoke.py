@@ -27,6 +27,8 @@ SCHEMA = {
 
 class Handler(BaseHTTPRequestHandler):
     calls = 0
+    gets = 0
+    last_request = None
     fail_first = False
 
     def _send(self, body, content_type):
@@ -37,11 +39,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        type(self).gets += 1
         self._send(HTML, "text/html; charset=utf-8")
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        type(self).last_request = json.loads(self.rfile.read(length) or b"{}")
         type(self).calls += 1
         if self.path.endswith("/chat/completions"):
             assert self.headers.get("Authorization") == "Bearer test-token"
@@ -157,6 +160,48 @@ def main():
         assert llm["schema_sha256"] == hashlib.sha256(
             json.dumps(SCHEMA, separators=(",", ":"), sort_keys=True).encode()
         ).hexdigest(), llm
+
+        # extract_html: HTML the caller already has (e.g. a MudFish page), no fetch.
+        supplied = "<html><body><h1>Crawled</h1><p>Text the crawler saw.</p></body></html>"
+        Handler.gets = 0
+        result = quillsift.extract_html(
+            supplied, SCHEMA, page_url="https://example.com/crawled",
+            provider="ollama", base_url=base, model="test-model", allow_private=True,
+            provenance=True, fetched_at_ms=1_700_000_000_000, http_status=200,
+        )
+        assert Handler.gets == 0, "extract_html must not fetch the page"
+        assert result["data"] == {"title": "Extracted"}, result
+        sent = json.dumps(Handler.last_request)
+        assert "Text the crawler saw." in sent, sent
+        prov = result["provenance"]
+        assert prov["source_url"] == "https://example.com/crawled", prov
+        assert prov["content_sha256"] == hashlib.sha256(supplied.encode()).hexdigest(), prov
+        assert prov["fetched_at_ms"] == 1_700_000_000_000 and prov["http_status"] == 200, prov
+        assert prov["llm"]["model"] == "test-model", prov
+
+        result = quillsift.extract_html(
+            supplied, SCHEMA, page_url="https://example.com/crawled",
+            provider="ollama", base_url=base, model="test-model", allow_private=True,
+            provenance=True,
+        )
+        assert "fetched_at_ms" not in result["provenance"], result
+        assert "http_status" not in result["provenance"], result
+
+        # An unparsable URL raises RuntimeError here, as it does for fetch and
+        # parse_html today.
+        try:
+            quillsift.extract_html(supplied, SCHEMA, page_url="not a url", model="m")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("invalid page_url should raise")
+
+        from quillsift.mcp_server import extract_html_tool
+
+        assert extract_html_tool(
+            supplied, SCHEMA, "https://example.com/crawled",
+            provider="ollama", base_url=base, model="test-model", allow_private=True,
+        ) == {"title": "Extracted"}
 
         try:
             quillsift.extract(base, SCHEMA, provider="unknown", model="m")

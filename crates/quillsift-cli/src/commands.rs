@@ -7,7 +7,9 @@ use std::time::Duration;
 use http::HeaderValue;
 use serde_json::Value;
 
-use quillsift_core::{sha256_hex, CrawlPolicy, Extractor, FetchPolicy, LlmProvenance, ScrapeError};
+use quillsift_core::{
+    sha256_hex, CrawlPolicy, Extractor, FetchPolicy, LlmProvenance, Provenance, ScrapeError,
+};
 use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
@@ -115,7 +117,6 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
         llm_policy.headers.insert("authorization", header);
     }
 
-    let page_http = Fetcher::new(policy(args.allow_private))?;
     let llm_http = Fetcher::new(llm_policy)?;
     let kind = match args.provider {
         Provider::Openai => ProviderKind::OpenAiCompatible,
@@ -144,12 +145,21 @@ pub async fn extract(args: ExtractArgs) -> CliResult {
     };
     let extractor = LlmExtractor::new(model, schema, extraction_config)?;
 
-    let document = page_http.fetch(&args.url).await?;
-    let content = StructuralExtractor::with_scope(args.content.into())
-        .extract(&document.html, &document.url)?;
+    let structural = StructuralExtractor::with_scope(args.content.into());
+    let (content, mut provenance) = if let Some(path) = &args.html_file {
+        let html = read_html(path, FetchPolicy::default().max_decompressed_bytes)?;
+        let content = structural.extract(&html, &args.url)?;
+        let provenance = Provenance::for_supplied_html(args.url.clone(), &html, None, None);
+        (content, provenance)
+    } else {
+        let document = Fetcher::new(policy(args.allow_private))?
+            .fetch(&args.url)
+            .await?;
+        let content = structural.extract(&document.html, &document.url)?;
+        (content, document.provenance())
+    };
     let value = extractor.extract(&content.text).await?;
     if args.provenance {
-        let mut provenance = document.provenance();
         provenance.llm = Some(llm);
         let wrapped = serde_json::json!({ "data": value, "provenance": provenance });
         println!("{}", serde_json::to_string_pretty(&wrapped)?);
@@ -168,6 +178,19 @@ fn read_schema(path: &Path) -> Result<Value, Box<dyn std::error::Error + Send + 
     }
     let text = fs::read_to_string(path)?;
     Ok(serde_json::from_str(&text)?)
+}
+
+/// Reads an HTML file, refusing files over `max_bytes`. Invalid UTF-8 is
+/// replaced, as for fetched pages.
+fn read_html(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() > max_bytes {
+        return Err(ScrapeError::Config(format!("HTML file exceeds {max_bytes} bytes")).into());
+    }
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
 #[cfg(test)]
@@ -193,6 +216,22 @@ mod tests {
         fs::write(&path, r#"{"type":"object"}"#).unwrap();
         let schema = read_schema(&path).unwrap();
         assert_eq!(schema["type"], "object");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn reads_html_files_within_the_cap() {
+        let path = std::env::temp_dir().join(format!(
+            "quillsift-page-{}-{}.html",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(&path, b"<p>caf\xc3\xa9 \xff</p>").unwrap();
+        assert_eq!(read_html(&path, 1024).unwrap(), "<p>caf\u{e9} \u{fffd}</p>");
+        assert!(read_html(&path, 4).is_err());
         let _ = fs::remove_file(path);
     }
 

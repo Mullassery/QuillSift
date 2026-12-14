@@ -34,6 +34,25 @@ def extract(
     content: Literal["main", "full"] = "main",
 ) -> Dict[str, Any]: ...
 
+def extract_html(
+    html: str,
+    schema: Union[str, Dict[str, Any]],
+    *,
+    page_url: str,
+    provider: Literal["openai", "ollama"] = "openai",
+    base_url: Optional[str] = None,
+    model: str,
+    api_key_env: str = "OPENAI_API_KEY",
+    allow_private: bool = False,
+    max_attempts: int = 3,
+    temperature: float = 0.0,
+    max_input_chars: int = 100000,
+    provenance: bool = False,
+    content: Literal["main", "full"] = "main",
+    fetched_at_ms: Optional[int] = None,
+    http_status: Optional[int] = None,
+) -> Dict[str, Any]: ...
+
 # Legacy bounded crawl; prefer MudFish for new crawling and JS rendering.
 def crawl(
     url: str,
