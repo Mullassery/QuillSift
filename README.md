@@ -150,22 +150,36 @@ MudFish is the supported crawler and optional browser-rendering layer:
 pip install mudfish
 ```
 
+Crawl with `include_html=True` and hand each page's HTML to `parse_html`.
+QuillSift then extracts from the bytes MudFish already downloaded:
+
 ```python
 import mudfish
+import quillsift
 
 result = mudfish.crawl(
     "https://example.com",
     depth=2,
     max_urls=25,
-    render_js=False,  # opt in to headless Chrome only when needed
+    render_js=False,     # opt in to headless Chrome only when needed
+    include_html=True,   # keep each page's HTML for extraction
 )
 for page in result:
-    print(page.status_code, page.url, page.title)
+    if page.html is None:  # not an HTML response
+        continue
+    doc = quillsift.parse_html(page.html, base_url=page.final_url, format="json")
+    print(page.final_url, doc["metadata"]["title"], len(doc["text"]))
 ```
 
-Use MudFish to discover URLs and crawl safely, then use QuillSift's `fetch` or
-`extract` for clean content and schema-validated structured extraction. QuillSift
-itself still does not execute JavaScript.
+Prefer this to calling `quillsift.fetch` on each crawled URL. Each page is
+downloaded once, JavaScript-rendered content (`render_js`) is kept, and the
+crawl stays under MudFish's robots.txt and politeness rules. MudFish's
+`page.provenance` records where the HTML came from; `parse_html` output has no
+provenance of its own, because QuillSift did not fetch it.
+`include_html` needs a MudFish release newer than 0.2.7.
+
+`extract` still takes a URL and fetches it itself. QuillSift does not execute
+JavaScript.
 
 ### Structured extraction with a JSON Schema
 
@@ -268,8 +282,9 @@ audits; it does not collect events, audit tags or write to a CRM.
 - **Tag audits belong to PyTagManager.** QuillSift output deliberately drops
   `<script>` content and has no tag or container ids, so it cannot tell you which tags
   a page fires.
-- **Crawling belongs to MudFish.** Discover and render URLs with MudFish, then extract
-  each page with QuillSift.
+- **Crawling belongs to MudFish.** Crawl and render with MudFish using
+  `include_html=True`, then extract each page with `quillsift.parse_html`, with no
+  second fetch.
 - **Getting results into the CRM:** write the extracted fields to a warehouse table
   and activate them with PyReverseETL. PyReverseETL's Squid-CRM destination only forwards
   `name` and `domain` for companies, so anything richer (page text, metadata beyond the title) needs a
@@ -334,7 +349,7 @@ The threat model and planned mitigations are documented in
 | A CLI or Python package over one engine | Yes |
 | Bounded, same-origin, robots-aware crawling | Legacy fallback; MudFish preferred |
 | Search-provider fan-out | Roadmap |
-| JavaScript-rendered pages | Use MudFish `render_js`; not built into QuillSift |
+| JavaScript-rendered pages | Crawl with MudFish `render_js` and `include_html`, then `parse_html`; not built into QuillSift |
 | REST API | Roadmap |
 | MCP server | `pip install "quillsift[mcp]"`; run `quillsift-mcp` |
 
