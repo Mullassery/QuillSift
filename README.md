@@ -94,6 +94,14 @@ print(page["links"][:3])
 `format` accepts `"markdown"`, `"text"` or `"json"`. The JSON form returns
 `url`, `text`, `markdown`, `links`, `images` and `metadata`.
 
+`text` and `markdown` cover the page's **main content** by default: a
+Readability-style extractor drops navigation, sidebars, related-story lists
+and cookie notices. Pages without a dominant block of prose (listings,
+forums, link aggregators) fall back to the largest `<article>`/`<main>`
+container, then the whole page. Pass `content="full"` (CLI: `--content full`)
+for the whole page. `links`, `images` and `metadata` always cover the whole
+page.
+
 Already have the HTML (a local file, a test fixture, or content fetched by
 another tool)? Parse it with no network access:
 
@@ -231,7 +239,7 @@ fixed; document content is fenced and cannot change it.
 
 | Capability | Details |
 | --- | --- |
-| Deterministic extraction | Title and metadata, visible text, Markdown, links and images |
+| Deterministic extraction | Title and metadata, main-content text and Markdown (Readability-style, with fallbacks), links and images |
 | Guarded fetching | SSRF address classification, redirect limits, response-size caps, timeouts, rustls |
 | Legacy crawling | Breadth-first fallback with depth/page/concurrency caps, `robots.txt`, delay and deduplication; new crawl work belongs in MudFish |
 | Graph execution | Typed DAG, bounded concurrency, deadlines, cancellation, retries, failure isolation |

@@ -20,7 +20,7 @@ use quillsift_core::{
 use quillsift_crawl::Crawler;
 use quillsift_extract::{ExtractionConfig, LlmExtractor};
 use quillsift_fetch::Fetcher;
-use quillsift_html::StructuralExtractor;
+use quillsift_html::{ContentScope, StructuralExtractor};
 use quillsift_llm::{build_provider, ProviderConfig, ProviderKind};
 
 const MAX_SCHEMA_BYTES: usize = 256 * 1024;
@@ -51,6 +51,11 @@ fn to_pyerr(err: ScrapeError) -> PyErr {
     }
 }
 
+fn extractor(content: &str) -> PyResult<StructuralExtractor> {
+    let scope = content.parse::<ContentScope>().map_err(to_pyerr)?;
+    Ok(StructuralExtractor::with_scope(scope))
+}
+
 fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     let text = serde_json::to_string(value)
         .map_err(|err| PyRuntimeError::new_err(format!("failed to encode JSON: {err}")))?;
@@ -74,35 +79,35 @@ fn parse_schema(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<Value> {
         .map_err(|err| PyValueError::new_err(format!("schema is not valid JSON: {err}")))
 }
 
-async fn run_fetch(url: Url, allow_private: bool) -> Result<Extracted, ScrapeError> {
+async fn run_fetch(
+    url: Url,
+    allow_private: bool,
+    extractor: StructuralExtractor,
+) -> Result<Extracted, ScrapeError> {
     let document = Fetcher::new(policy(allow_private))?.fetch(&url).await?;
-    let mut extracted = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    let mut extracted = extractor.extract(&document.html, &document.url)?;
     extracted.provenance = Some(document.provenance());
     Ok(extracted)
 }
 
-/// Fetches a URL and returns deterministic content.
-///
-/// `format` is `"markdown"`, `"text"` or `"json"`. The JSON form is a dict with
-/// `url`, `text`, `markdown`, `links`, `images`, `metadata` and `provenance`
-/// (source URL, fetch time, HTTP status, content SHA-256, extractor) keys. Private
-/// destinations are refused unless `allow_private=True`.
-///
-/// # Errors
-/// Raises `ValueError` for invalid URLs/options, `PermissionError` for blocked
-/// destinations and `RuntimeError` for transport, status or parse failures.
 /// Parses caller-supplied HTML with no network access.
 ///
 /// Useful for local files, tests, and content already fetched elsewhere.
 /// `format` is `"markdown"`, `"text"` or `"json"`; `base_url` is used only to
-/// resolve relative links and fill the `url` field.
+/// resolve relative links and fill the `url` field. `content` is `"main"`
+/// (the main content, without navigation, sidebars and banners) or `"full"`
+/// (the whole page); links, images and metadata always cover the whole page.
 #[pyfunction]
-#[pyo3(signature = (html, *, base_url = "https://quillsift.local/", format = "markdown"))]
-fn parse_html(py: Python<'_>, html: &str, base_url: &str, format: &str) -> PyResult<Py<PyAny>> {
+#[pyo3(signature = (html, *, base_url = "https://quillsift.local/", format = "markdown", content = "main"))]
+fn parse_html(
+    py: Python<'_>,
+    html: &str,
+    base_url: &str,
+    format: &str,
+    content: &str,
+) -> PyResult<Py<PyAny>> {
     let base = Url::parse(base_url).map_err(|err| to_pyerr(err.into()))?;
-    let extracted = StructuralExtractor::new()
-        .extract(html, &base)
-        .map_err(to_pyerr)?;
+    let extracted = extractor(content)?.extract(html, &base).map_err(to_pyerr)?;
     match format {
         "markdown" => Ok(extracted
             .markdown
@@ -130,12 +135,30 @@ fn parse_html(py: Python<'_>, html: &str, base_url: &str, format: &str) -> PyRes
     }
 }
 
+/// Fetches a URL and returns deterministic content.
+///
+/// `format` is `"markdown"`, `"text"` or `"json"`. The JSON form is a dict with
+/// `url`, `text`, `markdown`, `links`, `images`, `metadata` and `provenance`
+/// (source URL, fetch time, HTTP status, content SHA-256, extractor) keys. Private
+/// destinations are refused unless `allow_private=True`. `content` is `"main"`
+/// (default) or `"full"`, as for `parse_html`.
+///
+/// # Errors
+/// Raises `ValueError` for invalid URLs/options, `PermissionError` for blocked
+/// destinations and `RuntimeError` for transport, status or parse failures.
 #[pyfunction]
-#[pyo3(signature = (url, *, format = "markdown", allow_private = false))]
-fn fetch(py: Python<'_>, url: &str, format: &str, allow_private: bool) -> PyResult<Py<PyAny>> {
+#[pyo3(signature = (url, *, format = "markdown", allow_private = false, content = "main"))]
+fn fetch(
+    py: Python<'_>,
+    url: &str,
+    format: &str,
+    allow_private: bool,
+    content: &str,
+) -> PyResult<Py<PyAny>> {
     let parsed = Url::parse(url).map_err(|err| to_pyerr(err.into()))?;
+    let extractor = extractor(content)?;
     let extracted = py
-        .detach(|| runtime().block_on(run_fetch(parsed, allow_private)))
+        .detach(|| runtime().block_on(run_fetch(parsed, allow_private, extractor)))
         .map_err(to_pyerr)?;
     match format {
         "markdown" => Ok(extracted
@@ -176,6 +199,7 @@ struct ExtractSpec {
     temperature: f32,
     max_input_chars: usize,
     provenance: bool,
+    extractor: StructuralExtractor,
 }
 
 async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
@@ -241,7 +265,7 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
     )?;
 
     let document = page_http.fetch(&spec.url).await?;
-    let content = StructuralExtractor::new().extract(&document.html, &document.url)?;
+    let content = spec.extractor.extract(&document.html, &document.url)?;
     let value = extractor.extract(&content.text).await?;
     if !spec.provenance {
         return Ok(value);
@@ -261,7 +285,8 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
 /// including a local Ollama endpoint, require `allow_private=True`. With
 /// `provenance=True` the result is `{"data": ..., "provenance": ...}`, adding
 /// the source URL, fetch time, content hash, extractor, provider, model and
-/// schema hash.
+/// schema hash. The model sees the page's `content`: `"main"` (default) or
+/// `"full"`, as for `parse_html`.
 ///
 /// # Errors
 /// Raises `ValueError` for invalid schemas/configuration, `PermissionError`
@@ -280,7 +305,8 @@ async fn run_extract(spec: ExtractSpec) -> Result<Value, ScrapeError> {
     max_attempts = 3,
     temperature = 0.0,
     max_input_chars = 100_000,
-    provenance = false
+    provenance = false,
+    content = "main"
 ))]
 #[allow(clippy::too_many_arguments)]
 fn extract(
@@ -296,6 +322,7 @@ fn extract(
     temperature: f32,
     max_input_chars: usize,
     provenance: bool,
+    content: &str,
 ) -> PyResult<Py<PyAny>> {
     let spec = ExtractSpec {
         url: Url::parse(url).map_err(|err| to_pyerr(err.into()))?,
@@ -309,6 +336,7 @@ fn extract(
         temperature,
         max_input_chars,
         provenance,
+        extractor: extractor(content)?,
     };
     let value = py
         .detach(|| runtime().block_on(run_extract(spec)))

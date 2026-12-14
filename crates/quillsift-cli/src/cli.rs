@@ -40,6 +40,24 @@ pub enum Format {
     Json,
 }
 
+/// Which part of the page `text` and `markdown` cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Content {
+    /// The main content, without navigation, sidebars and banners.
+    Main,
+    /// The whole page.
+    Full,
+}
+
+impl From<Content> for quillsift_html::ContentScope {
+    fn from(content: Content) -> Self {
+        match content {
+            Content::Main => Self::Main,
+            Content::Full => Self::FullPage,
+        }
+    }
+}
+
 /// Arguments for `fetch`.
 #[derive(Debug, Args)]
 pub struct FetchArgs {
@@ -51,6 +69,9 @@ pub struct FetchArgs {
     /// Output format.
     #[arg(long, value_enum, default_value_t = Format::Markdown)]
     pub format: Format,
+    /// Part of the page that text and Markdown cover.
+    #[arg(long, value_enum, default_value_t = Content::Main)]
+    pub content: Content,
 }
 
 /// Arguments for `crawl`.
@@ -125,6 +146,9 @@ pub struct ExtractArgs {
     /// Maximum document characters sent to the model.
     #[arg(long)]
     pub max_input_chars: Option<usize>,
+    /// Part of the page sent to the model.
+    #[arg(long, value_enum, default_value_t = Content::Main)]
+    pub content: Content,
     /// Print `{"data": ..., "provenance": ...}` with the source URL, fetch
     /// time, content hash, extractor version and model.
     #[arg(long)]
@@ -143,10 +167,35 @@ mod tests {
             Command::Fetch(args) => {
                 assert_eq!(args.format, Format::Markdown);
                 assert!(!args.allow_private);
+                assert_eq!(args.content, Content::Main);
                 assert_eq!(args.url.as_str(), "https://example.com/");
             }
             Command::Extract(_) | Command::Crawl(_) => panic!("expected fetch"),
         }
+    }
+
+    #[test]
+    fn parses_fetch_full_page_content() {
+        let cli = Cli::try_parse_from([
+            "quillsift",
+            "fetch",
+            "https://example.com",
+            "--content",
+            "full",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Fetch(args) => assert_eq!(args.content, Content::Full),
+            Command::Extract(_) | Command::Crawl(_) => panic!("expected fetch"),
+        }
+        assert!(Cli::try_parse_from([
+            "quillsift",
+            "fetch",
+            "https://example.com",
+            "--content",
+            "all",
+        ])
+        .is_err());
     }
 
     #[test]
