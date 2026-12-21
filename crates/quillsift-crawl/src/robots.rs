@@ -125,6 +125,9 @@ fn parse_groups(text: &str) -> Vec<Group> {
                 if value.is_empty() {
                     continue;
                 }
+                if value.len() > MAX_PATTERN_LEN {
+                    continue;
+                }
                 current.rules.push(Rule {
                     allow: key == "allow",
                     pattern: value.to_owned(),
@@ -136,8 +139,11 @@ fn parse_groups(text: &str) -> Vec<Group> {
                 }
                 has_directives = true;
                 if let Ok(seconds) = value.parse::<f64>() {
+                    // try_from: a huge value (1e30) must not panic. The cap
+                    // keeps a hostile robots.txt from stalling the crawl.
                     if seconds.is_finite() && seconds >= 0.0 {
-                        current.crawl_delay = Some(Duration::from_secs_f64(seconds));
+                        let delay = Duration::try_from_secs_f64(seconds).unwrap_or(MAX_CRAWL_DELAY);
+                        current.crawl_delay = Some(delay.min(MAX_CRAWL_DELAY));
                     }
                 }
             }
@@ -149,6 +155,12 @@ fn parse_groups(text: &str) -> Vec<Group> {
     }
     groups
 }
+
+/// Longest Crawl-delay honoured; larger values are clamped to it.
+pub const MAX_CRAWL_DELAY: Duration = Duration::from_secs(60);
+
+/// Allow/Disallow patterns longer than this are ignored.
+const MAX_PATTERN_LEN: usize = 1024;
 
 fn normalize_agent(value: &str) -> String {
     value
@@ -165,17 +177,31 @@ fn pattern_matches(pattern: &str, path_and_query: &str) -> bool {
     wildcard_match(pattern.as_bytes(), path_and_query.as_bytes(), anchored)
 }
 
+/// Matches a robots.txt pattern, where `*` matches any run of bytes and the
+/// pattern otherwise matches a prefix of the value (the whole value when
+/// `anchored`). Iterative, remembering only the last `*`, so it never
+/// backtracks exponentially: the cost is at most pattern length x value
+/// length.
 fn wildcard_match(pattern: &[u8], value: &[u8], anchored: bool) -> bool {
-    if pattern.is_empty() {
-        return !anchored || value.is_empty();
-    }
-    match pattern[0] {
-        b'*' => {
-            wildcard_match(&pattern[1..], value, anchored)
-                || (!value.is_empty() && wildcard_match(pattern, &value[1..], anchored))
+    let (mut p, mut v) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    loop {
+        if p == pattern.len() && (!anchored || v == value.len()) {
+            return true;
         }
-        byte => {
-            value.first() == Some(&byte) && wildcard_match(&pattern[1..], &value[1..], anchored)
+        if p < pattern.len() && pattern[p] == b'*' {
+            star = Some((p, v));
+            p += 1;
+        } else if p < pattern.len() && v < value.len() && pattern[p] == value[v] {
+            p += 1;
+            v += 1;
+        } else if let Some((star_p, star_v)) = star.filter(|&(_, sv)| sv < value.len()) {
+            // Let the last `*` absorb one more byte and retry from there.
+            star = Some((star_p, star_v + 1));
+            p = star_p + 1;
+            v = star_v + 1;
+        } else {
+            return false;
         }
     }
 }
@@ -183,6 +209,57 @@ fn wildcard_match(pattern: &[u8], value: &[u8], anchored: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_or_long_crawl_delays_are_capped() {
+        for value in ["1e30", "100000", "1e308"] {
+            let rules = parse_robots(&format!("User-agent: *\nCrawl-delay: {value}\n"), "q");
+            assert_eq!(rules.crawl_delay(), Some(MAX_CRAWL_DELAY), "{value}");
+        }
+        let rules = parse_robots("User-agent: *\nCrawl-delay: 2.5\n", "q");
+        assert_eq!(rules.crawl_delay(), Some(Duration::from_millis(2500)));
+        for value in ["-1", "NaN", "inf"] {
+            let rules = parse_robots(&format!("User-agent: *\nCrawl-delay: {value}\n"), "q");
+            assert_eq!(rules.crawl_delay(), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn many_wildcards_match_in_linear_time() {
+        let pattern = format!("/{}b", "*a".repeat(40));
+        let rules = parse_robots(&format!("User-agent: *\nDisallow: {pattern}\n"), "q");
+        let path = format!("/{}", "a".repeat(5000));
+        let started = std::time::Instant::now();
+        assert!(rules.is_allowed(&path));
+        assert!(!rules.is_allowed(&format!("{path}b")));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn wildcard_semantics_are_unchanged() {
+        let cases: &[(&str, &str, bool, bool)] = &[
+            ("/a*", "/a", false, true),
+            ("/a*c", "/abc", false, true),
+            ("/a*c", "/abcd", false, true),
+            ("/a*c", "/abcd", true, false),
+            ("/a*c", "/ab", false, false),
+            ("*.pdf", "/x/y.pdf", true, true),
+            ("*.pdf", "/x/y.pdfx", true, false),
+            ("/*/*/z", "/a/b/z/q", false, true),
+            ("", "/x", false, true),
+            ("", "", true, true),
+            ("", "/x", true, false),
+            ("**", "", true, true),
+            ("/fish*", "/Fish", false, false),
+        ];
+        for &(pattern, value, anchored, expected) in cases {
+            assert_eq!(
+                wildcard_match(pattern.as_bytes(), value.as_bytes(), anchored),
+                expected,
+                "{pattern} vs {value} anchored={anchored}"
+            );
+        }
+    }
 
     #[test]
     fn allows_everything_without_rules() {
