@@ -12,11 +12,20 @@ Deterministic HTML → Markdown, text, links and JSON by default.
 Optional schema-validated LLM extraction with OpenAI-compatible APIs or Ollama.
 No browser. No paid scraping API. No vendor lock-in.
 
-[![CI](../QuillSift/actions/workflows/ci.yml/badge.svg)](../QuillSift/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/quillsift.svg)](https://pypi.org/project/quillsift/)
-[![Python](https://img.shields.io/pypi/pyversions/quillsift.svg)](https://pypi.org/project/quillsift/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/quillsift?logo=pypi&logoColor=white)](https://pypi.org/project/quillsift/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/quillsift?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/quillsift)
+[![Python Versions](https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white)](https://pypi.org/project/quillsift/)
+[![License](https://img.shields.io/github/license/Mullassery/QuillSift)](https://github.com/Mullassery/QuillSift/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/QuillSift/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/QuillSift/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/QuillSift?style=social)](https://github.com/Mullassery/QuillSift/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/QuillSift?style=social)](https://github.com/Mullassery/QuillSift/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/QuillSift)](https://github.com/Mullassery/QuillSift/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/QuillSift)](https://github.com/Mullassery/QuillSift/issues)
+<!-- badges:end -->
 
 [Python](#python) · [CLI](#cli) · [How it works](#how-it-works) · [Security](#security) · [Status](#status-and-roadmap) · [Contributing](#contributing)
 
