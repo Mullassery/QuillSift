@@ -111,13 +111,19 @@ impl DelayGate {
         let Some(delay) = delay.filter(|delay| !delay.is_zero()) else {
             return;
         };
-        let mut last = self.last.lock().await;
-        if let Some(previous) = last.get(origin) {
-            if let Some(remaining) = delay.checked_sub(previous.elapsed()) {
-                tokio::time::sleep(remaining).await;
-            }
-        }
-        last.insert(origin.to_owned(), Instant::now());
+        // Reserve this origin's next slot under the lock, then sleep without
+        // it, so a long delay for one origin never holds up the others.
+        let slot = {
+            let mut last = self.last.lock().await;
+            let now = Instant::now();
+            let slot = match last.get(origin) {
+                Some(previous) => (*previous + delay).max(now),
+                None => now,
+            };
+            last.insert(origin.to_owned(), slot);
+            slot
+        };
+        tokio::time::sleep_until(slot).await;
     }
 }
 
@@ -450,5 +456,38 @@ fn max_delay(left: Option<Duration>, right: Option<Duration>) -> Option<Duration
     match (left, right) {
         (Some(left), Some(right)) => Some(left.max(right)),
         (left, right) => left.or(right),
+    }
+}
+
+#[cfg(test)]
+mod delay_gate_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_delay_for_one_origin_does_not_block_another() {
+        let gate = Arc::new(DelayGate::default());
+        let delay = Some(Duration::from_secs(2));
+        gate.wait("https://slow.example", delay).await;
+        let slow = {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move { gate.wait("https://slow.example", delay).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = Instant::now();
+        gate.wait("https://fast.example", delay).await;
+        assert!(started.elapsed() < Duration::from_millis(500));
+        slow.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_to_one_origin_are_spaced_by_the_delay() {
+        let gate = DelayGate::default();
+        let delay = Some(Duration::from_millis(200));
+        let started = Instant::now();
+        for _ in 0..3 {
+            gate.wait("https://a.example", delay).await;
+        }
+        assert!(started.elapsed() >= Duration::from_millis(400));
     }
 }
