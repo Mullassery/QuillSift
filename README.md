@@ -365,6 +365,21 @@ Design details and acceptance criteria live in
 [`docs/RUST_ARCHITECTURE.md`](./docs/RUST_ARCHITECTURE.md); feature goals are
 tracked in [`docs/FEATURE_PARITY_MATRIX.md`](./docs/FEATURE_PARITY_MATRIX.md).
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Fetching, blocked addresses, limits | **Well** | Rust tests with a real local server | No known gap |
+| Text, Markdown and metadata | **Well** | Rust tests with sample pages | Pages that need JavaScript |
+| Running steps as a graph | **Well** | Rust tests, including stops and failures | No known gap |
+| Extraction with a language model | **Partly** | A local stand-in | Real models, and how correct the result is |
+| Crawling | **Partly** | A small local site | Large sites |
+| Python package and MCP server | **Partly** | One short check | No known gap |
+
+Last checked: 2026-12-23.
+
 ## Development
 
 ```bash
