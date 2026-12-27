@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "http",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "http",
  "serde",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-crawl"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "futures-util",
  "quillsift-core",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-extract"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-fetch"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "flate2",
  "futures-util",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-graph"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "quillsift-core",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-html"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "ego-tree",
  "htmd",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-llm"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "quillsift-core",
@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "quillsift-python"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "http",
  "pyo3",
