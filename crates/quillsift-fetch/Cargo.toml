@@ -2,6 +2,7 @@
 name = "quillsift-fetch"
 description = "SSRF-guarded HTTP fetching with timeouts and response limits for QuillSift"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

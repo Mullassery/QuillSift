@@ -2,6 +2,7 @@
 name = "quillsift-extract"
 description = "Schema-validated LLM extraction with bounded repair for QuillSift"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
